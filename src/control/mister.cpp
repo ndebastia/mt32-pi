@@ -21,6 +21,7 @@
 //
 
 #include <circle/logger.h>
+#include <circle/timer.h>
 
 #include "control/mister.h"
 
@@ -38,6 +39,8 @@ CMisterControl::CMisterControl(CI2CMaster* pI2CMaster, TEventQueue& EventQueue)
 	  m_LastReadStatus{TMisterSynth::Unknown, 0xFF, 0xFF},
 	  m_nReadErrors(0),
 	  m_nWrites(0),
+	  m_nLastReadResult(-999),
+	  m_nLastWriteResult(-999),
 
 	  // Debounce state. These were dropped from the member-initialiser list in a
 	  // revision of this change; an indeterminate m_nConsecutiveErrors would
@@ -46,7 +49,9 @@ CMisterControl::CMisterControl(CI2CMaster* pI2CMaster, TEventQueue& EventQueue)
 	  m_PendingStatus{TMisterSynth::Unknown, 0xFF, 0xFF},
 	  m_nPendingCount(0),
 	  m_nConsecutiveErrors(0),
-	  m_nBackoffPolls(0)
+	  m_nBackoffPolls(0),
+	  m_bLogoShown(false),
+	  m_nLogoTicks(0)
 {
 }
 
@@ -83,8 +88,16 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 
 	// Read current status from MiSTer
 	TMisterStatus MisterStatus;
-	if (m_pI2CMaster->Read(MisterI2CAddress, &MisterStatus, sizeof(MisterStatus)) < 0 ||
-	    !IsValidStatus(MisterStatus))
+	const int nReadResult = m_pI2CMaster->Read(MisterI2CAddress, &MisterStatus, sizeof(MisterStatus));
+
+	// Keep the raw bytes even when they are rejected: an acknowledged read that
+	// returns 0xFF looks identical to a missing slave unless the result code and
+	// the bytes are reported separately.
+	m_nLastReadResult = nReadResult;
+	if (nReadResult >= 0)
+		m_LastReadStatus = MisterStatus;
+
+	if (nReadResult < 0 || !IsValidStatus(MisterStatus))
 	{
 		++m_nReadErrors;
 
@@ -142,8 +155,15 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 		if (!WriteConfigToMister(MisterStatus))
 			return;
 
-		// Show MiSTer logo
-		EnqueueDisplayImageEvent();
+		// Show MiSTer logo, but not once per flap: a marginal I2C link makes this
+		// transition repeat and would otherwise repaint the display constantly.
+		const unsigned nNow = CTimer::Get()->GetTicks();
+		if (!m_bLogoShown || (nNow - m_nLogoTicks) >= 10 * HZ)
+		{
+			EnqueueDisplayImageEvent();
+			m_nLogoTicks = nNow;
+			m_bLogoShown = true;
+		}
 
 		m_LastMisterStatus = MisterStatus;
 		bMisterActive = true;
@@ -228,7 +248,8 @@ void CMisterControl::ApplyConfig(const TMisterStatus& NewStatus, const TMisterSt
 bool CMisterControl::WriteConfigToMister(const TMisterStatus& NewStatus)
 {
 	// Write config back to MiSTer
-	if (m_pI2CMaster->Write(MisterI2CAddress, &NewStatus, sizeof(NewStatus)) < 0)
+	m_nLastWriteResult = m_pI2CMaster->Write(MisterI2CAddress, &NewStatus, sizeof(NewStatus));
+	if (m_nLastWriteResult < 0)
 	{
 		// Announcing ourselves to an absent MiSTer is expected while the link is
 		// down; only a failure after the link was up is worth an error line.

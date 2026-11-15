@@ -35,6 +35,7 @@ CSystemStatus::CSystemStatus()
 	  m_bMisterEnabled(false),
 	  m_nSampleRate(0),
 	  m_nChunkSize(0),
+	  m_nI2CBaudRate(0),
 	  m_I2CDevices{'\0'},
 	  m_nClockRate(0),
 	  m_nTemperature(0),
@@ -53,6 +54,10 @@ CSystemStatus::CSystemStatus()
 	  m_nMisterSoundFontIndex(0xFF),
 	  m_nMisterReadErrors(0),
 	  m_nMisterWrites(0),
+	  m_nMisterReadResult(-999),
+	  m_nMisterWriteResult(-999),
+	  m_nProbeLCD(-999),
+	  m_nProbeMister(-999),
 	  m_bPowerPresent(false),
 	  m_nBusMillivolts(0),
 	  m_nCurrentMilliamps(0),
@@ -96,7 +101,7 @@ void CSystemStatus::SetRuntime(unsigned nClockRate, unsigned nTemperature, u32 n
 }
 
 void CSystemStatus::SetConfig(const char* pOutputDevice, const char* pLCDType, bool bMisterEnabled,
-			      unsigned nSampleRate, unsigned nChunkSize)
+			      unsigned nSampleRate, unsigned nChunkSize, unsigned nI2CBaudRate)
 {
 	m_Lock.Acquire();
 
@@ -107,6 +112,7 @@ void CSystemStatus::SetConfig(const char* pOutputDevice, const char* pLCDType, b
 	m_bMisterEnabled = bMisterEnabled;
 	m_nSampleRate = nSampleRate;
 	m_nChunkSize = nChunkSize;
+	m_nI2CBaudRate = nI2CBaudRate;
 
 	m_Lock.Release();
 }
@@ -149,6 +155,26 @@ void CSystemStatus::SetPower(bool bPresent, unsigned nBusMillivolts, int nCurren
 	m_Lock.Release();
 }
 
+void CSystemStatus::SetMisterResults(int nReadResult, int nWriteResult)
+{
+	m_Lock.Acquire();
+
+	m_nMisterReadResult = nReadResult;
+	m_nMisterWriteResult = nWriteResult;
+
+	m_Lock.Release();
+}
+
+void CSystemStatus::SetI2CProbe(int nResultLCD, int nResultMister)
+{
+	m_Lock.Acquire();
+
+	m_nProbeLCD = nResultLCD;
+	m_nProbeMister = nResultMister;
+
+	m_Lock.Release();
+}
+
 size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 {
 	if (!pBuffer || nSize == 0)
@@ -168,6 +194,7 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"audio_started=%s\n"
 		"sample_rate=%u\n"
 		"chunk_size=%u\n"
+		"i2c_baud_rate=%u\n"
 		"clock_hz=%u\n"
 		"temperature_c=%u\n"
 		"throttled=0x%08x\n"
@@ -183,6 +210,10 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"mister_status=0x%02x,0x%02x,0x%02x\n"
 		"mister_read_errors=%u\n"
 		"mister_writes=%u\n"
+		"mister_read_result=%d\n"
+		"mister_write_result=%d\n"
+		"i2c_probe_3c=%d\n"
+		"i2c_probe_45=%d\n"
 		"ina219=%s\n"
 		"bus_mv=%u\n"
 		"current_ma=%d\n"
@@ -197,6 +228,7 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_bAudioStarted ? "yes" : "no",
 		m_nSampleRate,
 		m_nChunkSize,
+		m_nI2CBaudRate,
 		m_nClockRate,
 		m_nTemperature,
 		m_nThrottledStatus,
@@ -214,6 +246,10 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		static_cast<unsigned>(m_nMisterSoundFontIndex),
 		m_nMisterReadErrors,
 		m_nMisterWrites,
+		m_nMisterReadResult,
+		m_nMisterWriteResult,
+		m_nProbeLCD,
+		m_nProbeMister,
 		m_bPowerPresent ? "present" : "absent",
 		m_nBusMillivolts,
 		m_nCurrentMilliamps,

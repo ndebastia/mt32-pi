@@ -45,6 +45,12 @@ public:
 	unsigned GetReadErrors() const { return m_nReadErrors; }
 	unsigned GetWrites() const { return m_nWrites; }
 
+	// Raw Circle return codes. Read() returns the byte count on success and a
+	// negative value when the slave does not acknowledge, so this separates
+	// "nothing on the bus" from "slave acknowledged but drove 0xFF".
+	int GetLastReadResult() const { return m_nLastReadResult; }
+	int GetLastWriteResult() const { return m_nLastWriteResult; }
+
 private:
 	bool WriteConfigToMister(const TMisterStatus& NewStatus);
 	void ResetState();
@@ -61,6 +67,8 @@ private:
 	TMisterStatus m_LastReadStatus;
 	unsigned m_nReadErrors;
 	unsigned m_nWrites;
+	int m_nLastReadResult;
+	int m_nLastWriteResult;
 
 	// A single noisy I2C read must not change the synth. Changes must be seen
 	// twice in a row before they are applied, and read errors are debounced so
@@ -69,6 +77,12 @@ private:
 	unsigned int m_nPendingCount;
 	unsigned int m_nConsecutiveErrors;
 	unsigned int m_nBackoffPolls;
+
+	// The logo is shown on the transition to active. On a noisy bus that
+	// transition can repeat every few hundred milliseconds, which floods the
+	// display with the same image; rate-limit it.
+	bool m_bLogoShown;
+	unsigned m_nLogoTicks;
 };
 
 #endif

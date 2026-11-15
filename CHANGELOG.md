@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional INA219 support (`power_monitor`, `ina219_address`, `ina219_shunt_milliohms`) for real bus voltage, current and watts, plus `scripts/dev/power-log.py` to collect a CSV time series over FTP.
 - `docs/MISTER-PROTOCOL.md`: change map and backward-compatible version/CRC proposal for the 3-byte MiSTer control structure.
 - Link diagnostics in `mt32pi-status.txt`: the I2C inventory taken at boot (`i2c_devices`), the last three bytes actually read from the MiSTer (`mister_status`), link counters (`mister_read_errors`, and `mister_writes` which counts successful writes only and therefore doubles as a slave-present witness), the peak sample rendered since the previous snapshot (`audio_peak_permille`), and the configuration in force (`output`, `lcd`, `mister_enabled`, `sample_rate`, `chunk_size`). A silent MiSTer link can now be told apart from a silent synthesizer with one FTP fetch.
+- Raw I2C results in `mt32pi-status.txt`: the Circle return codes of the last MiSTer read and write
+(`mister_read_result`, `mister_write_result`), a 1 Hz probe of the display and MiSTer addresses (`i2c_probe_3c`,
+`i2c_probe_45`) and the I2C clock actually in force (`i2c_baud_rate`). A NAK is now distinguishable from an
+acknowledged read that returned garbage, and from a bus that never answers at all.
 
 ### Changed
 
@@ -36,6 +40,8 @@ link that comes up read-first can still latch "mt32-pi present" on the core side
 
 ### Fixed
 
+- The 1 Hz I2C probe no longer reads the display address while the MiSTer link is enabled: the core decodes `0x3c
+` itself to mirror the display, so the probe proved nothing and both slaves drove SDA during the read.
 - Config parsing is bounded: 16 KiB maximum file, no VLA, strict IP parsing, and documented ranges for every integer option.
 - FTP command termination no longer writes before the buffer for short commands; paths containing `..` are rejected; `PORT` only accepts the control peer and unprivileged ports.
 - FTP `STORE` no longer calls `f_sync()` after every chunk.

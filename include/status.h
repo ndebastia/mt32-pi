@@ -38,7 +38,7 @@ public:
 
 	void SetBuild(const char* pVersion, bool bWFESleep, unsigned nPLLDRate, bool bAudioStarted);
 	void SetConfig(const char* pOutputDevice, const char* pLCDType, bool bMisterEnabled,
-		       unsigned nSampleRate, unsigned nChunkSize);
+		       unsigned nSampleRate, unsigned nChunkSize, unsigned nI2CBaudRate);
 	void SetI2CBus(const char* pDevices);
 	void SetRuntime(unsigned nClockRate, unsigned nTemperature, u32 nThrottledStatus,
 			bool bPowerSaving, bool bAudioActive, unsigned nAudioQueuePercent,
@@ -46,6 +46,8 @@ public:
 			unsigned nMIDIMessages, unsigned nAudioPeakPermille);
 	void SetMister(bool bActive, u8 nSynth, u8 nROMSet, u8 nSoundFontIndex,
 		       unsigned nReadErrors, unsigned nWrites);
+	void SetMisterResults(int nReadResult, int nWriteResult);
+	void SetI2CProbe(int nResultLCD, int nResultMister);
 	void SetPower(bool bPresent, unsigned nBusMillivolts, int nCurrentMilliamps,
 		      int nPowerMilliwatts);
 
@@ -67,6 +69,7 @@ private:
 	bool m_bMisterEnabled GUARDED_BY(m_Lock);
 	unsigned m_nSampleRate GUARDED_BY(m_Lock);
 	unsigned m_nChunkSize GUARDED_BY(m_Lock);
+	unsigned m_nI2CBaudRate GUARDED_BY(m_Lock);
 	char m_I2CDevices[96] GUARDED_BY(m_Lock);
 
 	unsigned m_nClockRate GUARDED_BY(m_Lock);
@@ -90,6 +93,13 @@ private:
 	u8 m_nMisterSoundFontIndex GUARDED_BY(m_Lock);
 	unsigned m_nMisterReadErrors GUARDED_BY(m_Lock);
 	unsigned m_nMisterWrites GUARDED_BY(m_Lock);
+	int m_nMisterReadResult GUARDED_BY(m_Lock);
+	int m_nMisterWriteResult GUARDED_BY(m_Lock);
+
+	// Raw Circle result codes of a 1-byte read of the display (0x3c) and of the
+	// MiSTer slave (0x45). Negative means "not acknowledged".
+	int m_nProbeLCD GUARDED_BY(m_Lock);
+	int m_nProbeMister GUARDED_BY(m_Lock);
 
 	bool m_bPowerPresent GUARDED_BY(m_Lock);
 	unsigned m_nBusMillivolts GUARDED_BY(m_Lock);

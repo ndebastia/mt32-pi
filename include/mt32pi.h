@@ -236,6 +236,7 @@ private:
 	// protocol fault.
 	char m_I2CDevices[96];
 	unsigned m_nMisterStatusTime;
+	unsigned m_nProbeTime;
 	volatile unsigned m_nAudioPeak;
 
 	// Extra devices

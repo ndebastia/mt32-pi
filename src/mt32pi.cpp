@@ -140,6 +140,7 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_PowerMonitor(),
 	  m_I2CDevices{'\0'},
 	  m_nMisterStatusTime(0),
+	  m_nProbeTime(0),
 	  m_nAudioPeak(0),
 	  m_pPisound(nullptr),
 
@@ -424,7 +425,8 @@ bool CMT32Pi::Initialize(bool bSerialMIDIAvailable)
 	}
 
 	SystemStatus()->SetConfig(pOutputName, pLCDName, m_pConfig->ControlMister,
-				  m_pConfig->AudioSampleRate, m_pConfig->AudioChunkSize);
+				  m_pConfig->AudioSampleRate, m_pConfig->AudioChunkSize,
+				  static_cast<unsigned>(m_pConfig->SystemI2CBaudRate));
 
 	// Arm the hardware watchdog once initialization is complete. The main loop
 	// re-arms it every few seconds; a hang after this point reboots the device.
@@ -830,6 +832,30 @@ void CMT32Pi::UITask()
 			m_nPowerUpdateTime = nTicks;
 		}
 
+		// Probe the shared I2C bus once a second, whether or not the MiSTer
+		// interface is enabled. This is the only measurement that answers "is
+		// there a slave at all": a negative result means the device never
+		// acknowledged the address, a positive one means it did (and then the
+		// bytes it returned are what matters).
+		if ((nTicks - m_nProbeTime) >= Utility::MillisToTicks(1000u))
+		{
+			constexpr u8 ProbeLCDAddress = 0x3C;
+			constexpr u8 ProbeMisterAddress = 0x45;
+
+			/* The MiSTer core answers 0x3c ITSELF: sys/mt32pi.sv decodes that
+			 * address to mirror the Pi's display (the `disp` path).  With the
+			 * link enabled the probe therefore proves nothing, and a READ of
+			 * 0x3c puts the real OLED and the FPGA on SDA at the same time.
+			 * Probe the display address only when no core is listening. */
+			u8 ProbeByte;
+			const int nLcdProbe = bMisterEnabled
+				? -1
+				: m_pI2CMaster->Read(ProbeLCDAddress, &ProbeByte, 1);
+			SystemStatus()->SetI2CProbe(nLcdProbe,
+			                            m_pI2CMaster->Read(ProbeMisterAddress, &ProbeByte, 1));
+			m_nProbeTime = nTicks;
+		}
+
 		// Poll MiSTer interface
 		if (bMisterEnabled && (nTicks - m_nMisterUpdateTime) >= Utility::MillisToTicks(MisterUpdatePeriodMillis))
 		{
@@ -851,7 +877,7 @@ void CMT32Pi::UITask()
 			// Mirror the link state into the network snapshot once a second. This
 			// runs on the UI core and only takes the status lock briefly, nowhere
 			// near the note path.
-			if ((nTicks - m_nMisterStatusTime) >= MSEC2HZ(1000))
+			if ((nTicks - m_nMisterStatusTime) >= Utility::MillisToTicks(1000u))
 			{
 				const TMisterStatus& Last = m_MisterControl.GetLastReadStatus();
 				SystemStatus()->SetMister(m_MisterControl.IsActive(),
@@ -859,6 +885,8 @@ void CMT32Pi::UITask()
 							  Last.MT32ROMSet, Last.SoundFontIndex,
 							  m_MisterControl.GetReadErrors(),
 							  m_MisterControl.GetWrites());
+				SystemStatus()->SetMisterResults(m_MisterControl.GetLastReadResult(),
+								 m_MisterControl.GetLastWriteResult());
 				m_nMisterStatusTime = nTicks;
 			}
 
