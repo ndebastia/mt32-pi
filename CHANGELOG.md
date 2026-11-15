@@ -40,6 +40,10 @@ link that comes up read-first can still latch "mt32-pi present" on the core side
 
 ### Fixed
 
+- The OLED no longer corrupts the MiSTer's display mirror: the core snoops every byte written to the display
+address and rebuilds a 128x64 image from ONE full-frame burst, so the page-addressed update added for speed landed
+at the wrong offsets in the core's buffer and re-strobed that overlay on top of the running core. The frame-level
+diff is kept (a static screen still costs no traffic), but the whole frame is sent while `mister = on`.
 - The 1 Hz I2C probe no longer reads the display address while the MiSTer link is enabled: the core decodes `0x3c
 ` itself to mirror the display, so the probe proved nothing and both slaves drove SDA during the read.
 - Config parsing is bounded: 16 KiB maximum file, no VLA, strict IP parsing, and documented ranges for every integer option.

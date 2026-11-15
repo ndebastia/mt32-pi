@@ -26,6 +26,7 @@
 #include "lcd/font6x8.h"
 #include "lcd/images.h"
 #include "utility.h"
+#include "config.h"
 
 enum TSSD1306Command : u8
 {
@@ -241,9 +242,21 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 	const u8* const pCurrent = m_FrameBuffers[m_nCurrentFrameBuffer].FrameBuffer;
 	const u8* const pPrevious = m_FrameBuffers[(m_nCurrentFrameBuffer + 1) % 2].FrameBuffer;
 
-	if (bForceFullUpdate)
+	/* The MiSTer core snoops EVERY byte written to this display's I2C address
+	 * (sys/mt32pi.sv, `disp` path) and rebuilds its own 128x64 mirror from one
+	 * single burst: a control byte whose bits [7:6] are 01, then the whole
+	 * frame.  A page-addressed update therefore lands at the wrong offsets in
+	 * the core's `lcd_data[]` (bcnt restarts at 0 on every transaction) and,
+	 * worse, re-strobes the mirror overlay on top of the running core at every
+	 * page write.  Keep the frame-level diff — a static screen still costs no
+	 * traffic at all — but send the FULL frame while the MiSTer link is on. */
+	const bool bMisterMirror = CConfig::Get() && CConfig::Get()->ControlMister;
+	if (bForceFullUpdate || bMisterMirror)
 	{
-		m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
+		if (bForceFullUpdate || memcmp(pCurrent, pPrevious, nFrameBufferSize) != 0)
+		{
+			m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
+		}
 		return;
 	}
 
