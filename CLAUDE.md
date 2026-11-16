@@ -12,6 +12,12 @@ pim-32 is a sound module. No change may add delay or non-determinism to the deli
 
 - `src/`, `include/`: mt32-pi itself. `src/synth/mt32synth.cpp` wraps Munt, `src/synth/soundfontsynth.cpp` wraps FluidSynth, `src/mt32pi.cpp` holds the audio, MIDI and UI tasks (one per core).
 - `external/`: submodules. `circle-stdlib` (v21, Circle Step 51.1.1, newlib 4.5.0), `munt` (libmt32emu 2.8.3), `fluidsynth` (2.6.1, built with its `embedded` OS abstraction; `make submodules` also fetches its `gcem` submodule), `inih` (r62).
+
+  These pins must match what this file and `docs/OPTIMIZATIONS.md` state. The `munt` submodule once sat at
+  2.8.2 while both documents said 2.8.3, so a release was built from a version nobody had validated (2.8.3 also
+  carries the `parseSysex` heap-overflow fix). Compare `git submodule status` with the list above before tagging,
+  and after bumping a submodule rebuild its library from scratch (`rm -rf build-munt`) — `make` does not notice
+  source changes inside `external/`.
 - `patches/`: local patches applied to submodules by the `Makefile` (`APPLY_PATCH`) and reversed by `make mrproper` (`REVERSE_PATCH`). Patch names carry the submodule version they apply to. Circle needs none since Step 51.1.1: unused USB drivers are left out with `EXCLUDE_USB_*` defines in the `Makefile`.
 - `Config.mk`, `Kernel.mk`, `Makefile`: build. `BOARD` is one of `pi2`, `pi3`, `pi3-64` (default; also Pi Zero 2 W), `pi4`, `pi4-64`, `pi5-64`. Pi 5-only code is under `#if RASPPI >= 5` so the other boards' kernels stay unchanged.
 - `sdcard/`: files shipped on the SD card (`config.txt`, `mt32-pi.cfg`).
@@ -29,6 +35,33 @@ make mrproper                # reverse patches, clean everything (do this before
 - **Toolchain: Arm GNU Toolchain 15.2.rel1** (`aarch64-none-elf` and `arm-none-eabi`), as Circle 51.1.1 recommends. Releases up to 0.16.1 used 11.3.rel1 because GCC 15 builds on Circle 45 caused boot failures (ROMs not found, synth init failing), "sync" exception crashes and silent SysEx-uploaded timbres on a Pi Zero 2 W. Phase 4.5 moved to 15.2 after a hardware soak test; if those symptoms come back, compare against an 11.3.rel1 build of the same commit first.
 - Munt is built with `-Ofast`. Offline renders show this is bit-for-bit close to `-O2` for Munt 2.7.0 and 2.8.3.
 - Each core's stack is 128 KB (`KERNEL_STACK_SIZE`), with no guard. Munt's `doRenderAndConvertStreams` frame is ~98 KB on the audio core, so keep large buffers off that stack.
+
+## MiSTer link (Pi 3A+ HAT)
+
+The Pi is the I²C master; the FPGA core is a slave at `0x45` and also snoops `0x3c` to mirror the Pi's OLED on
+screen. Pin map and change points are in `docs/MISTER-PROTOCOL.md`.
+
+- **`i2c_baud_rate = 100000` on this link.** At 400 kHz the slave does acknowledge, but a large share of reads
+  come back as `0x00`/`0xfe`, so `IsValidStatus()` rejects every payload, the link never becomes active and the
+  screen mirror is visibly corrupted. 100 kHz returns `0xa1` reliably.
+- **Write whole OLED frames while `mister = on`.** The core rebuilds its mirror from one burst and indexes it
+  with a counter that restarts on every transaction, so page-addressed updates land at the wrong offsets and
+  re-strobe the overlay over the running core. Never read `0x3c` while the core is listening: it decodes that
+  address itself, and both ends would drive SDA.
+- **`[audio] i2s_shift8`** left-justifies the sample in the 32-bit I²S word because the core latches the first
+  16 bits of each slot. It is opt-in and its effect is **unconfirmed on hardware**; do not claim it as the fix
+  for a silent link without evidence from a working one.
+- **Diagnose from `mt32pi-status.txt`, not from guesses:** `i2c_probe_45` (is the FPGA answering at all — a
+  negative result means nothing is wired or the module is not running), `mister_status` (is the payload valid),
+  `midi_messages` (is the `D-` conductor alive), `audio_peak_permille` (did Munt render), `audio_dropped` (is the
+  queue starving), and `output_device = pwm` plus headphones on the jack (does the Pi's own audio chain work —
+  this is what separates a firmware fault from a transport fault).
+- The card can be updated over the network: the FTP server accepts `STOR`, so
+  `curl -T kernel8.img -u user:pass ftp://<ip>/SD/kernel8.img` works, and re-downloading the file to compare
+  SHA-256 proves the transfer. The maintainer's `mt32-pi.cfg` has CRLF line endings — strip them before editing
+  with `sed` and restore them afterwards, or the edit silently does nothing.
+- `mt32-pi-nuked` (evaluated 2026-11) adds Nuked-SC55 and Nuked-MT32 backends, but targets the Raspberry Pi 4
+  and pins an older dependency set than this branch. Nothing in it is worth cherry-picking for the Pi 3A+.
 
 ## Git and GitHub
 
