@@ -57,6 +57,7 @@ CFG(output_device,		TAudioOutputDevice,		AudioOutputDevice,			TAudioOutputDevice
 CFG(sample_rate,		int,				AudioSampleRate,			48000,						32000, 192000		)
 CFG(chunk_size,			int,				AudioChunkSize,				256,						2, 2048			)
 CFG(reversed_stereo,		bool,				AudioReversedStereo,			false						)
+CFG(i2s_shift8,			bool,				AudioI2SShift8,				false						)
 END_SECTION
 
 BEGIN_SECTION(control)

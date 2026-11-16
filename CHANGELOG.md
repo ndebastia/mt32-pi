@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional INA219 support (`power_monitor`, `ina219_address`, `ina219_shunt_milliohms`) for real bus voltage, current and watts, plus `scripts/dev/power-log.py` to collect a CSV time series over FTP.
 - `docs/MISTER-PROTOCOL.md`: change map and backward-compatible version/CRC proposal for the 3-byte MiSTer control structure.
 - Link diagnostics in `mt32pi-status.txt`: the I2C inventory taken at boot (`i2c_devices`), the last three bytes actually read from the MiSTer (`mister_status`), link counters (`mister_read_errors`, and `mister_writes` which counts successful writes only and therefore doubles as a slave-present witness), the peak sample rendered since the previous snapshot (`audio_peak_permille`), and the configuration in force (`output`, `lcd`, `mister_enabled`, `sample_rate`, `chunk_size`). A silent MiSTer link can now be told apart from a silent synthesizer with one FTP fetch.
+- Opt-in `[audio] i2s_shift8` for the MiSTer link. The core's I2S receiver latches the **first 16 bits** of
+every slot, so a right-justified 24-bit sample reaches it as sign extension plus 8 data bits, roughly 48 dB down.
+Setting it to `on` left-justifies the sample in the 32-bit word, which is the layout that receiver expects. It
+stays off by default because a plain I2S DAC wants the right-justified layout Circle produces.
 - Raw I2C results in `mt32pi-status.txt`: the Circle return codes of the last MiSTer read and write
 (`mister_read_result`, `mister_write_result`), a 1 Hz probe of the display and MiSTer addresses (`i2c_probe_3c`,
 `i2c_probe_45`) and the I2C clock actually in force (`i2c_baud_rate`). A NAK is now distinguishable from an
