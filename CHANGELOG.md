@@ -29,6 +29,10 @@ acknowledged read that returned garbage, and from a bus that never answers at al
 
 ### Changed
 
+- Updated the MT-32 emulation library (Munt libmt32emu) from the pinned 2.8.2 to 2.8.3, the version this
+project has been documented and tested with since 0.15.0. The submodule had drifted one release behind the
+documentation; 2.8.3 fixes a heap buffer overflow in `MidiStreamParserImpl::parseSysex` (munt#149), which
+matters here because SysEx arrives from MIDI inputs and is parsed on the main task.
 - UI and audio cores sleep in WFE via the ARM generic timer event stream on all 64-bit boards, not only the Pi 5. `WFE_SLEEP=0` restores the old spin behaviour for A/B testing.
 - The audio core is woken by the DMA need-data callback and waits in WFE instead of polling when the queue is full.
 - Firmware throttle status is polled every 4 s on Pi 3/4 (1 s on Pi 5) and USB plug-and-play at most four times per second.
