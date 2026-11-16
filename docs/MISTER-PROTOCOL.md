@@ -111,3 +111,31 @@ and `WriteConfigToMister()`. The FPGA addition is confined to the `i2c_slave`
 block and the OSD-mask wiring in each core. Because the I²C read/write happens
 on the UI core at 20 Hz (not in the audio render path), extending it does not
 affect note timing.
+
+## The other signals on the same connector
+
+`sys/mt32pi.sv` documents the user-port pin map, and it is worth knowing when a
+link half-works:
+
+| Pin | USB name | Signal |
+| --- | --- | --- |
+| 0 | D+ | I2C SDA (also the MiSTer's MIDI input when no pi is present) |
+| 1 | D− | MIDI out, from the core to the Pi |
+| 2 | TX− | I2S word select |
+| 3 | GND_d | I2C SCL |
+| 4 | RX+ | I2S bit clock |
+| 5 | RX− | I2S data |
+| 6 | TX+ | unused |
+
+Consequences:
+
+- The control link uses `D+` and `GND_d`, so a working I2C link says nothing about the three I2S conductors.
+- The MIDI path uses `D−` alone. If `midi_messages` grows in `mt32pi-status.txt`, the Pi is receiving the
+  core's MIDI even when no audio arrives.
+- The core detects the cable orientation (`crossed`) by measuring which of pins 4 and 6 carries the bit
+  clock; a cable that carries neither leaves the receiver without a clock and therefore without audio.
+- The module also answers I2C address `0x3c`, the display's address, to snoop the Pi's OLED traffic into
+  `lcd_data[]` and draw a mirror on screen. Two consequences: the mirror must be written as one full frame
+  (see `docs/OPTIMIZATIONS.md`), and nothing may read `0x3c` while the core is listening, because both the
+  real display and the FPGA would drive SDA.
+- 100 kHz is the reliable I2C clock on this link; 400 kHz produces acknowledged-but-corrupted reads.

@@ -123,6 +123,44 @@ still pending on the maintainer's Pi 3A+.
   path is on the UI core and does not touch the MIDI/audio path.
 - The OLED differential update reduces contention with the 20 Hz MiSTer read.
 
+## MiSTer link: measured behaviour
+
+Everything below was read from `mt32pi-status.txt` on a Pi 3A+ with a MiSTer HAT, ao486 (June 2026 build).
+It is the reference for diagnosing a link that "does not work".
+
+| Status fields | Meaning |
+| --- | --- |
+| `i2c_probe_3c` positive, `i2c_probe_45` = -2 | The Pi's I2C host works (the display answers), nothing acknowledges `0x45`, so the FPGA is not answering at all |
+| `mister_status=0x00,0xfe,0xfe`, `mister_writes` growing | The slave acknowledges, but the payload is corrupted: `IsValidStatus()` rejects it and the link never becomes active |
+| `mister_status=0xa1,0x00,0x00`, `mister_active=yes` | Clean link: MT-32 mode, ROM set 0, SoundFont 0 |
+| `midi_messages` growing | The user-port UART reaches the Pi, so the `D-` conductor is good |
+
+**I2C clock: use 100 kHz on this link, not 400 kHz.** At 400 kHz the MiSTer slave does answer, but a large
+fraction of reads come back as `0x00` or `0xfe` and the on-screen display mirror is visibly corrupted. At
+100 kHz the same hardware returns `0xa1` reliably. `i2c_baud_rate` is reported in the status file, so the
+value really in force is never in doubt.
+
+**The display mirror needs whole frames.** `sys/mt32pi.sv` rebuilds its 128x64 copy of the Pi's display from a
+single burst: a control byte whose bits [7:6] are `01`, then 1024 bytes indexed by a counter that restarts on
+every I2C transaction. Page-addressed updates therefore land at the wrong offsets and re-strobe the overlay on
+top of the running core, which is why `ssd1306.cpp` sends the full frame while `mister = on`. The frame-level
+diff is kept, so a static screen still costs no traffic.
+
+**The I2S receiver keeps 16 bits per slot.** It latches the first 16 bit clocks after the word-select change,
+so a right-justified 24-bit sample reaches it as sign extension plus the 8 most significant data bits, roughly
+48 dB down. `[audio] i2s_shift8` left-justifies the sample for this link only. **This remains unproven on
+hardware**: enabling it changed nothing on the unit under test, so a transport fault upstream of the FPGA is
+still the better explanation there. Do not present it as a fix without evidence from a working link.
+
+Diagnosis order that actually discriminates:
+
+1. `i2c_probe_45` — if negative, nothing is wired or the FPGA is not running the module; stop there.
+2. `mister_status` — if the bytes are not `0xa0`/`0xa1`/`0xa2` in the first byte, lower the I2C clock.
+3. `midi_messages` while a game plays — if it stays 0, the `D-` conductor does not reach the Pi.
+4. `audio_peak_permille` — proves Munt rendered; it says nothing about delivery to the MiSTer.
+5. `output_device = pwm` plus headphones on the Pi's jack — proves the whole Pi-side chain, since it bypasses
+   the I2S link entirely.
+
 ## Web GUI
 
 **Not included in this iteration.** The existing forks with a web UI (`rtzor`,
