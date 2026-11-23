@@ -315,6 +315,8 @@ pim32_test(test_sf_midi_while_rendering)
 pim32_test(test_system_soundfont)
 pim32_test(test_mister_control)
 pim32_test(test_mister_mirror)
+# Same UI task vs midi-monitor/system-message race as test_system_lcd_race (C6/C7)
+pim32_test(test_system_mister EXPECT race MATCH "CMIDIMonitor|CUserInterface")
 pim32_test(test_system_lcd_race EXPECT race MATCH "CMIDIMonitor|CUserInterface")	# C6, C7
 
 # Need MT-32 ROMs ($PIM32_MT32_ROMS); they skip themselves without them

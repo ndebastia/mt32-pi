@@ -17,6 +17,13 @@ ThreadSanitizer (TSan) or AddressSanitizer + UndefinedBehaviorSanitizer
   `CSpinLock` (on the Pi, another core-0 task can then spin forever on it).
   The network, USB and Pisound are absent; `shim/src/stubs.cpp` only provides
   link symbols for the classes `mt32pi.cpp` names.
+- **MiSTer simulation (`support/misterbus.*`):** `SetI2CDeviceModel()` installs
+  a model of `sys/mt32pi.sv` on the fake I2C bus: the 3-byte slave at `0x45`
+  (including the read that clears `reset_r`), the OLED snoop at `0x3c` (control
+  byte, 1024-byte mirror, `bcnt` restart per transaction, `lcd_sz`), and
+  `MisterI2SWord()`, the 16-bit value its receiver keeps from a 32-bit slot.
+  Without a model the bus behaves as before (writes succeed, reads return
+  zeros).
 - **FluidSynth and Munt:** built from the submodules with the Makefile's
   options (FluidSynth `osal=embedded`, threads, network and drivers off, and
   `patches/fluidsynth-2.6.1-circle.patch` applied to a copy in the build
@@ -114,6 +121,9 @@ test fails before the fix and passes after it.
 | `test_sf_switch_race` | SoundFont switches and MIDI while another thread renders (PR #25) | race C2 on main (`PIM32_EXPECT_SFLOAD_RACE`) |
 | `test_sf_midi_while_rendering` | MIDI, SysEx, volume, all-sound-off and `IsActive()` while rendering | pass |
 | `test_system_soundfont` | all of `CMT32Pi`: serial MIDI in, main loop, audio task, audio out | pass |
+| `test_mister_control` | `CMisterControl` against the simulated FPGA: first contact, two-read debounce, mute/reset, floating bus, link loss, write retry, ROM set 3, SoundFont `0xFF` | pass |
+| `test_mister_mirror` | SSD1306 full-frame write while `mister = on`, page-differential writes otherwise, and no read of `0x3c` | pass |
+| `test_system_mister` | whole system with the link on: handshake, whole-frame mirror, left-justified I2S words, reset-hanging-notes and an OSD SoundFont switch | race C6/C7 |
 | `test_system_lcd_race` | all of `CMT32Pi` with an SSD1306: UI task vs MIDI and SysEx display messages | race C6/C7 |
 | `test_mt32_midi_while_rendering` | MT-32 MIDI and SysEx while rendering (needs ROMs) | pass |
 | `test_mt32_isactive_race` | `CMT32Synth::IsActive()` while rendering (needs ROMs) | race C4 |

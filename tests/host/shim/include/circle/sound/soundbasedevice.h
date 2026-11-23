@@ -30,6 +30,8 @@
 #include <atomic>
 #include <circle/interrupt.h>
 #include <circle/types.h>
+#include <mutex>
+#include <vector>
 
 enum TSoundFormat
 {
@@ -71,6 +73,9 @@ public:
 	unsigned GetWriteCount() const { return m_nWrites; }
 	// Largest absolute 32-bit sample value written since the last call
 	s32 TakePeak();
+	// Bytes of the most recent Write(), so a test can inspect the exact
+	// packing the audio task produced (the MiSTer tests check the I2S word).
+	size_t CopyLastWrite(void* pBuffer, size_t nMax) const;
 
 private:
 	TSoundFormat m_Format = SoundFormatSigned16;
@@ -79,6 +84,8 @@ private:
 	std::atomic<u64> m_nBytesWritten{0};
 	std::atomic<unsigned> m_nWrites{0};
 	std::atomic<s32> m_nPeak{0};
+	mutable std::mutex m_LastWriteLock;
+	std::vector<u8> m_LastWrite;
 };
 
 #endif

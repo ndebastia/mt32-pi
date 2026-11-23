@@ -52,7 +52,7 @@ constexpr u32 MisterUpdatePeriodMillis             = 50;
 constexpr u32 LEDTimeoutMillis                     = 50;
 constexpr u32 ActiveSenseTimeoutMillis             = 330;
 
-constexpr float Sample24BitMax = (1 << 24 - 1) - 1;
+constexpr float Sample24BitMax = (1 << 23) - 1;   // largest signed 24-bit value
 
 enum class TCustomSysExCommand : u8
 {
@@ -428,6 +428,34 @@ bool CMT32Pi::Initialize(bool bSerialMIDIAvailable)
 				  m_pConfig->AudioSampleRate, m_pConfig->AudioChunkSize,
 				  static_cast<unsigned>(m_pConfig->SystemI2CBaudRate));
 
+	// Configuration checks that otherwise only show up as "the MiSTer link does
+	// not work": the control channel uses I2C at 0x45, the audio returns over
+	// I2S, and the display mirror can only be rebuilt from SSD1306 whole frames.
+	if (m_pConfig->ControlMister)
+	{
+		if (m_pConfig->AudioOutputDevice != CConfig::TAudioOutputDevice::I2S)
+		{
+			LOGWARN("mister = on but audio output is %s; the link carries I2S only", pOutputName);
+			LCDLog(TLCDLogType::Warning, "MiSTer: use i2s out");
+		}
+
+		if (m_pConfig->SystemI2CBaudRate > 100000)
+		{
+			// Measured: at 400 kHz the FPGA acknowledges but returns 0x00/0xfe.
+			LOGWARN("MiSTer link measured reliable at 100 kHz; i2c_baud_rate is %u",
+				static_cast<unsigned>(m_pConfig->SystemI2CBaudRate));
+			LCDLog(TLCDLogType::Warning, "MiSTer: i2c > 100k");
+		}
+
+		if (m_pLCD && m_pConfig->LCDType != CConfig::TLCDType::SSD1306I2C)
+		{
+			// The core indexes its mirror from one control byte 0x40 burst; page
+			// writes (SH1106) or character displays cannot be reassembled.
+			LOGWARN("MiSTer display mirror needs lcd.type = ssd1306_i2c (128x64)");
+			LCDLog(TLCDLogType::Warning, "MiSTer: need SSD1306");
+		}
+	}
+
 	// Arm the hardware watchdog once initialization is complete. The main loop
 	// re-arms it every few seconds; a hang after this point reboots the device.
 	m_Watchdog.Start(15);
@@ -467,8 +495,14 @@ void CMT32Pi::ScanI2CBus()
 
 	for (u8 nAddress = 0x08; nAddress <= 0x77; ++nAddress)
 	{
-		u8 nDummy;
-		if (m_pI2CMaster->Read(nAddress, &nDummy, 1) < 0)
+		/* Probe with an address-only write (zero data bytes) instead of a
+		 * one-byte read. It is a legal I2C "quick command": the device ACKs
+		 * its address and nothing else happens. This matters on 0x3c: the
+		 * MiSTer core decodes that address itself to mirror the display and
+		 * acknowledges it, so a read there would put the real OLED and the
+		 * FPGA on SDA at the same time. A zero-length write asks both the
+		 * same question with no data phase. */
+		if (m_pI2CMaster->Write(nAddress, nullptr, 0) < 0)
 			continue;
 
 		if (nCount < sizeof(Addresses))
@@ -931,8 +965,10 @@ void CMT32Pi::AudioTask()
 	// The MiSTer core latches the first 16 bits of every I2S slot, so it only
 	// sees the MSBs of the stream. Left-justifying the 24-bit sample in the
 	// 32-bit word (shift 8) is the layout that receiver expects; a plain I2S DAC
-	// wants the right-justified layout Circle produces, so this is opt-in.
-	const bool bLeftJustify = bI2S && m_pConfig->AudioI2SShift8;
+	// wants the right-justified layout Circle produces, so this is opt-in --
+	// except when the MiSTer link is on, where the FPGA is the receiver by
+	// definition and a right-justified sample arrives roughly 48 dB down.
+	const bool bLeftJustify = bI2S && (m_pConfig->AudioI2SShift8 || m_pConfig->ControlMister);
 	const float fSampleScale = bLeftJustify ? Sample24BitMax * 256.0f : Sample24BitMax;
 
 	const size_t nQueueSizeFrames = m_pSound->GetQueueSizeFrames();

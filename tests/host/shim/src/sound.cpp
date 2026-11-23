@@ -24,6 +24,7 @@
 
 #include <circle/sound/soundbasedevice.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace
@@ -80,7 +81,21 @@ int CSoundBaseDevice::Write(const void* pBuffer, size_t nCount)
 
 	m_nBytesWritten += nCount;
 	++m_nWrites;
+
+	{
+		std::lock_guard<std::mutex> Guard(m_LastWriteLock);
+		m_LastWrite.assign(pBytes, pBytes + nCount);
+	}
+
 	return static_cast<int>(nCount);
+}
+
+size_t CSoundBaseDevice::CopyLastWrite(void* pBuffer, size_t nMax) const
+{
+	std::lock_guard<std::mutex> Guard(m_LastWriteLock);
+	const size_t nBytes = std::min(nMax, m_LastWrite.size());
+	memcpy(pBuffer, m_LastWrite.data(), nBytes);
+	return nBytes;
 }
 
 CSoundBaseDevice* CSoundBaseDevice::GetLast()
