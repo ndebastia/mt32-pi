@@ -301,7 +301,7 @@ pim32_test(test_zoneallocator)
 pim32_test(test_config)
 pim32_test(test_config_ip_defaults EXPECT bug)	# O5
 pim32_test(test_midimonitor_note127 EXPECT bug)		# O1
-pim32_test(test_ui_format EXPECT bug)			# O3
+pim32_test(test_ui_format)
 
 # Concurrency tests
 if(PIM32_EXPECT_SFLOAD_RACE STREQUAL "race")

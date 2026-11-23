@@ -155,7 +155,13 @@ void CUserInterface::ShowSystemMessage(const char* pMessage, bool bSpinner)
 	}
 	else
 	{
-		snprintf(m_SystemMessageTextBuffer, sizeof(m_SystemMessageTextBuffer), pMessage);
+		// pMessage is DATA, not a format. Passing it as the format made every
+		// '%' in a system message an instruction: "100%d Piano" printed
+		// "1000 Piano" (the %d consumed a garbage int), and a message built
+		// from a filename or a user string was a format-string injection into
+		// a kernel with no MMU guard. The spinner branch above always used a
+		// literal format; this branch did not.
+		snprintf(m_SystemMessageTextBuffer, sizeof(m_SystemMessageTextBuffer), "%s", pMessage);
 		m_State = TState::DisplayingMessage;
 	}
 

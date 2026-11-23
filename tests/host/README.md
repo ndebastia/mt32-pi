@@ -117,7 +117,7 @@ test fails before the fix and passes after it.
 | `test_config` | the shipped `mt32-pi.cfg`, every option type, bad values, missing file | pass |
 | `test_config_ip_defaults` | built-in static IP defaults | bug O5 |
 | `test_midimonitor_note127` | MIDI note 127 in the level meters | bug O1 |
-| `test_ui_format` | a `%` in a system message (SoundFont name) | bug O3 |
+| `test_ui_format` | a `%` in a system message (SoundFont name) | pass |
 | `test_sf_switch_race` | SoundFont switches and MIDI while another thread renders (PR #25) | race C2 on main (`PIM32_EXPECT_SFLOAD_RACE`) |
 | `test_sf_midi_while_rendering` | MIDI, SysEx, volume, all-sound-off and `IsActive()` while rendering | pass |
 | `test_system_soundfont` | all of `CMT32Pi`: serial MIDI in, main loop, audio task, audio out | pass |
