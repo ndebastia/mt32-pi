@@ -21,7 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in `[audio] i2s_shift8` for the MiSTer link. The core's I2S receiver latches the **first 16 bits** of
 every slot, so a right-justified 24-bit sample reaches it as sign extension plus 8 data bits, roughly 48 dB down.
 Setting it to `on` left-justifies the sample in the 32-bit word, which is the layout that receiver expects. It
-stays off by default because a plain I2S DAC wants the right-justified layout Circle produces.
+stays off by default because a plain I2S DAC wants the right-justified layout Circle produces, and is forced on
+while `mister = on`.
+- The shipped `mt32-pi.cfg` now documents `[audio] i2s_shift8`, which existed only in `config.def`, and its
+documented ranges match the parser again (LCD dimensions, SoundFont index, polyphony, SoundFont switch timeout,
+and the missing HDMI value for `output_device`).
 - Raw I2C results in `mt32pi-status.txt`: the Circle return codes of the last MiSTer read and write
 (`mister_read_result`, `mister_write_result`), a 1 Hz probe of the display and MiSTer addresses (`i2c_probe_3c`,
 `i2c_probe_45`) and the I2C clock actually in force (`i2c_baud_rate`). A NAK is now distinguishable from an
@@ -45,16 +49,37 @@ matters here because SysEx arrives from MIDI inputs and is parsed on the main ta
 - `hdmi_blanking=2` is no longer set in the MiSTer profile; it can disturb the PLLD clock used by I2S.
 - The MiSTer link now announces the Pi's state once a second while no valid status has been read, so a
 link that comes up read-first can still latch "mt32-pi present" on the core side.
+- `mister = on` forces the left-justified 24-in-32 I2S layout the FPGA receiver needs, and warns at boot when
+the rest of the configuration cannot work: audio not on I2S, `i2c_baud_rate` above the measured 100 kHz, or a
+display whose page writes the core cannot reassemble into the on-screen mirror.
+- The first MiSTer poll after connection records the state just reported to the core, so the next poll handles
+a real OSD request instead of spending a cycle re-synchronising.
 
 ### Fixed
 
+- A system message containing `%` was passed to `snprintf()` as the format string, so a SoundFont or ROM name
+such as `100%d Piano` printed garbage and could read stray varargs. It is printed as data (`%s`) now.
 - The OLED no longer corrupts the MiSTer's display mirror: the core snoops every byte written to the display
 address and rebuilds a 128x64 image from ONE full-frame burst, so the page-addressed update added for speed landed
 at the wrong offsets in the core's buffer and re-strobed that overlay on top of the running core. The frame-level
 diff is kept (a static screen still costs no traffic), but the whole frame is sent while `mister = on`.
+- The MiSTer 3A+ profile now matches the measured link: `i2c_baud_rate = 100000` (400 kHz acknowledges but
+corrupts reads) and `i2s_shift8 = on` (the FPGA keeps only the first 16 bits of each I2S slot). A card built
+from the previous profile kept the generic 400 kHz clock and the right-justified layout, so the status read was
+unreliable and the audio arrived roughly 48 dB down.
+- A MiSTer config write that failed once was treated as a dead link and silenced all notes, even when the read
+direction still worked. Writes are retried on the next poll and only three consecutive failures drop the link.
+- A MiSTer status carrying ROM set 3 (the RTL's unused fourth two-bit combination, shown as `Unknown` in the
+OSD) was accepted, so a corrupted read could request a ROM set that does not exist. Only 0-2 are accepted now.
+- The boot I2C inventory read the display address even with `mister = on`, which put the real OLED and the FPGA
+on SDA together. It now probes every address with an address-only write, which has no data phase.
+- The MiSTer poll read the SoundFont index on the UI core while core 0 switched SoundFonts. The index is now a
+single atomic load/store, so the TSan host build no longer reports it.
+- The MiSTer 3A+ profile no longer ships the maintainer's FTP password; it uses the documented default and the
+README tells users to change it before putting the card on a network.
 - The 1 Hz I2C probe no longer reads the display address while the MiSTer link is enabled: the core decodes `0x3c
 ` itself to mirror the display, so the probe proved nothing and both slaves drove SDA during the read.
-- Config parsing is bounded: 16 KiB maximum file, no VLA, strict IP parsing, and documented ranges for every integer option.
+- Config parsing is bounded: 24 KiB maximum file, read into a heap buffer instead of a stack frame, no VLA, strict IP parsing, and documented ranges for every integer option. The shipped, fully commented files are ~18 KiB, so the old 16 KiB bound left no room for documentation.
 - FTP command termination no longer writes before the buffer for short commands; paths containing `..` are rejected; `PORT` only accepts the control peer and unprivileged ports.
 - FTP `STORE` no longer calls `f_sync()` after every chunk.
 - Custom SysEx remote-control commands are rejected when received over UDP or RTP-MIDI.
