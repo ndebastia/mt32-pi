@@ -28,16 +28,18 @@ change.
 | File | Lines | Role |
 | --- | --- | --- |
 | `include/control/misterstatus.h` | 30-44 | `TMisterSynth` values and the packed 3-byte `TMisterStatus` |
-| `src/control/mister.cpp` | 29 | `MisterI2CAddress = 0x45` |
-| `src/control/mister.cpp` | 62-150 | `Update()`: poll, validate, debounce and apply MiSTer requests |
-| `src/control/mister.cpp` | 192-203 | `WriteConfigToMister()`: write the 3-byte reply |
-| `include/control/mister.h` | 45-50 | last/pending status and error counters |
-| `include/mt32pi.h` | 156-162 | `CMisterControl` and poll interval member |
+| `src/control/mister.cpp` | 30 | `MisterI2CAddress = 0x45` |
+| `src/control/mister.cpp` | 81-261 | `Update()`: poll, validate, debounce and apply MiSTer requests |
+| `src/control/mister.cpp` | 59-78 | `IsValidStatus()`: mode byte, ROM-set range (0-2) and SoundFont `0xFF` |
+| `src/control/mister.cpp` | 264-289 | `WriteConfigToMister()`: write the 3-byte reply, retried on failure |
+| `include/control/mister.h` | 63-85 | last/pending status, read and write error counters and backoff |
+| `include/mt32pi.h` | 183-184 | `CMisterControl` and the poll interval member |
 
-`IsValidStatus()` (`src/control/mister.cpp:45-60`) is the only validation today:
-it checks the mode byte and clamps the ROM-set/SoundFont indices. A corrupted
-I²C transfer can still produce a plausible mode value, which is what a CRC would
-catch.
+`IsValidStatus()` is the only validation today: it checks the mode byte and the
+ROM-set/SoundFont bytes. A corrupted I²C transfer can still produce a plausible
+mode value, which is what a CRC would catch. ROM set 3 is the RTL's fourth
+combination, but MiSTer Main never requests it (`Unknown` in the OSD), so the
+Pi rejects it rather than trying to switch to a set that does not exist.
 
 ## MiSTer Main side
 
@@ -84,6 +86,29 @@ copy):
 The core also derives `mt32_available`, `mt32_use`/`mt32_mute` and the OSD mask
 bits in its top level (`ao486.sv`, `Minimig.sv`, `AtariST.sv`); those are what
 Main reads through `UIO_GET_OSDMASK`.
+
+### What the RTL actually does (checked against `sys/mt32pi.sv`)
+
+These details are what `tests/host/support/misterbus.*` simulates:
+
+- **ROM set:** `rom_req = {6'd0, mt32_rom_req}` is two bits. Main cycles the OSD
+  value through 0-2 and displays 3 as `Unknown`; 3 is therefore not a request
+  the Pi can satisfy.
+- **Reset:** a completed read of the third status byte clears `reset_r`. The Pi's
+  write-back refreshes Main's display; the next poll already sees the requested
+  mode again.
+- **Writes:** `bcnt` restarts at every transaction; bytes 1-3 are mode, ROM set
+  and SoundFont, and the third byte toggles `mt32_newmode`.
+- **OLED snoop:** the first byte of a `0x3c` transaction is a control byte. Only
+  when its bits [7:6] are `01` do the following bytes count, and they are stored
+  at `lcd_data[bcnt[9:0]-2]`. At STOP, `lcd_sz <= ~bcnt[9]`. A 1025-byte
+  transaction (control `0x40` + 1024 bytes) is the only shape that rebuilds a
+  128x64 mirror; page-sized writes overwrite the start of the mirror and
+  re-strobe the overlay.
+- **I2S:** `i2s_proc` counts bit clocks within a word-select half and stops after
+  16 (`~i2s_cnt[4]`). The upper 16 bits of the Pi's 32-bit slot are therefore the
+  whole sample the core ever sees, which is why `mister = on` forces the
+  left-justified layout.
 
 ## Backward-compatible extension proposal
 
@@ -137,5 +162,6 @@ Consequences:
 - The module also answers I2C address `0x3c`, the display's address, to snoop the Pi's OLED traffic into
   `lcd_data[]` and draw a mirror on screen. Two consequences: the mirror must be written as one full frame
   (see `docs/OPTIMIZATIONS.md`), and nothing may read `0x3c` while the core is listening, because both the
-  real display and the FPGA would drive SDA.
+  real display and the FPGA would drive SDA. The boot inventory therefore probes with an address-only write
+  and the 1 Hz status probe skips `0x3c` while `mister = on`.
 - 100 kHz is the reliable I2C clock on this link; 400 kHz produces acknowledged-but-corrupted reads.

@@ -50,7 +50,7 @@ Rules kept from pim-32:
 | Larger kernel stacks | `Makefile` (`KERNEL_STACK_SIZE=0x30000`) | 192 KiB per core instead of 128 KiB, leaving margin around Munt's ~98 KiB render frame. |
 | FTP write amplification removed | `src/net/ftpworker.cpp` (`Store`) | `f_sync()` no longer runs after every received chunk; `f_close()` flushes at the end of the transfer. |
 | Network MIDI parsed on the main task | `src/mt32pi.cpp` (`OnAppleMIDIDataReceived`, `OnUDPMIDIDataReceived`, `UpdateMIDI`) | The synth and UI are no longer touched from network tasks; ingress is drained by the main loop. |
-| Config parser bounded | `src/config.cpp` | 16 KiB maximum file, no VLA, every integer option has a documented range, IP parsing is strict. |
+| Config parser bounded | `src/config.cpp` | 24 KiB maximum file read on the heap (the shipped files are ~18 KiB), no VLA, every integer option has a documented range, IP parsing is strict. |
 
 The firmware still locks `core_freq=250` for I2C stability; that trade-off is kept
 because the MiSTer control channel and OLED share the bus. `dtoverlay=disable-bt`
@@ -110,18 +110,37 @@ still pending on the maintainer's Pi 3A+.
 
 ## MiSTer integration
 
-- The 3-byte I2C status structure is validated: unknown synth values and ROM-set
-  indices outside the enum are ignored.
+- The 3-byte I2C status structure is validated: unknown synth values are
+  ignored, and ROM set 3 (the RTL's fourth two-bit combination, which MiSTer
+  Main displays as `Unknown` and never requests) is rejected. The enum's
+  `any`/`all` are selection strategies on this side, not wire values.
 - Changes must be seen twice in a row before being applied, so a single noisy read
   cannot switch a synth or a ROM set. The `Mute` command is acted on immediately
   (reset hanging notes must not wait).
-- A transient I2C error no longer silences all notes: three consecutive failures
-  trigger `AllSoundOff`, then the bus is left alone for 500 ms (10 polls).
+- A transient I2C read error no longer silences all notes: three consecutive
+  failures trigger `AllSoundOff`, then the bus is left alone for 500 ms (10
+  polls). Config writes are debounced the same way: one unacknowledged write is
+  retried on the next poll, and only three in a row declare the link dead. A
+  write to an absent slave still fails immediately.
+- First contact records the state just reported to the core as the last system
+  state, so the first subsequent poll handles a real OSD request instead of
+  spending one poll re-synchronising.
 - `Mute` no longer re-sends `AllSoundOff` on every poll; the last MiSTer status is
   recorded after handling it.
 - The 20 Hz poll and the OSD response time (<= 100 ms) are unchanged; the control
   path is on the UI core and does not touch the MIDI/audio path.
+- The SoundFont index is read by the UI core and written by the core that
+  switches SoundFonts. It is a single `__atomic_load_n`/`__atomic_store_n` pair
+  (no lock, no yield), which is also what lets the host TSan build keep the
+  read.
 - The OLED differential update reduces contention with the 20 Hz MiSTer read.
+  With `mister = on` the whole frame is sent instead (see below), and a display
+  type that cannot provide whole frames (SH1106, HD44780) only gets a boot
+  warning, because its page writes cannot be reassembled by the core.
+- `mister = on` now forces the left-justified 24-in-32 I2S layout and warns at
+  boot when `output_device` is not `i2s` or `i2c_baud_rate` is above 100 kHz.
+- The boot I2C inventory probes with an address-only write instead of a
+  one-byte read, so it never reads `0x3c` while the core snoops that address.
 
 ## MiSTer link: measured behaviour
 
@@ -138,19 +157,34 @@ It is the reference for diagnosing a link that "does not work".
 **I2C clock: use 100 kHz on this link, not 400 kHz.** At 400 kHz the MiSTer slave does answer, but a large
 fraction of reads come back as `0x00` or `0xfe` and the on-screen display mirror is visibly corrupted. At
 100 kHz the same hardware returns `0xa1` reliably. `i2c_baud_rate` is reported in the status file, so the
-value really in force is never in doubt.
+value really in force is never in doubt. The MiSTer 3A+ profile now sets 100000 and the firmware warns at
+boot when `mister = on` with a higher clock.
 
 **The display mirror needs whole frames.** `sys/mt32pi.sv` rebuilds its 128x64 copy of the Pi's display from a
 single burst: a control byte whose bits [7:6] are `01`, then 1024 bytes indexed by a counter that restarts on
 every I2C transaction. Page-addressed updates therefore land at the wrong offsets and re-strobe the overlay on
 top of the running core, which is why `ssd1306.cpp` sends the full frame while `mister = on`. The frame-level
-diff is kept, so a static screen still costs no traffic.
+diff is kept, so a static screen still costs no traffic. Only the SSD1306 128x64 layout can be reassembled;
+SH1106 and character displays still control the synth but get a boot warning that the mirror will not match.
 
-**The I2S receiver keeps 16 bits per slot.** It latches the first 16 bit clocks after the word-select change,
-so a right-justified 24-bit sample reaches it as sign extension plus the 8 most significant data bits, roughly
-48 dB down. `[audio] i2s_shift8` left-justifies the sample for this link only. **This remains unproven on
-hardware**: enabling it changed nothing on the unit under test, so a transport fault upstream of the FPGA is
-still the better explanation there. Do not present it as a fix without evidence from a working link.
+**The I2S receiver keeps 16 bits per slot.** `i2s_proc` in `sys/mt32pi.sv` counts bit clocks within a
+word-select half and stops after 16 (`~i2s_cnt[4]`), so the first 16 bits of the 32-bit slot are the whole
+sample. A right-justified 24-bit sample reaches it as sign extension plus the 8 most significant data bits,
+roughly 48 dB down. `[audio] i2s_shift8` left-justifies the sample, and the firmware now forces that layout
+while `mister = on` instead of relying on the option. **The amplitude on hardware is still unconfirmed**: the
+unit under test showed no change, which is better explained by a transport fault upstream of the FPGA. What
+is established from the RTL is the 16-bit latch; what is not is that a working link delivers the expected
+level, because nothing measures what the FPGA actually latched.
+
+That last point is a missing measurement, not an open code path. `audio_peak_permille` reports the peak the Pi
+*rendered*; there is no readback of `mt32_i2s_l/r`, and the I2S transport on the test unit never passed audio,
+so toggling `i2s_shift8` was not evidence either way. To confirm it, play a known full-scale tone over a link
+that is already producing sound and either decode BCLK/WS/DATA with a logic analyser or compare the MiSTer's
+output level with `audio_peak_permille`. The mapping the code produces is `s32 = round(f * (2^23 - 1) * 256)`
+for a clamped sample `f` in [-1, 1], so the latched 16-bit word should be `round(f * 32767)`. A consistent
+6 dB loss or an LSB shift means the capture window starts one bit early or late (Circle runs a 32-bit slot
+with a one-bit I2S delay); the shift or the RTL then needs revisiting, and the measurement belongs in this
+document.
 
 Diagnosis order that actually discriminates:
 

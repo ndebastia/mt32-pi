@@ -38,10 +38,13 @@ options, keep them.
 
 The `sdcard/profiles/mister-3a/mt32-pi.cfg` profile is set for:
 
-- `[audio] output_device = i2s` (MiSTer HAT)
+- `[audio] output_device = i2s` (MiSTer HAT), `i2s_shift8 = on` (the FPGA keeps
+  only the first 16 bits of each slot, so a right-justified sample arrives
+  roughly 48 dB down)
 - `[control] mister = on`
 - `[lcd] type = ssd1306_i2c`, `width = 128`, `height = 64` (the installed OLED)
-- `[system] usb = on`, `i2c_baud_rate = 400000`, `power_save_timeout = 300`
+- `[system] usb = on`, `i2c_baud_rate = 100000` (measured on this link; 400 kHz
+  acknowledges but returns 0x00/0xfe), `power_save_timeout = 300`
 - `[network] mode = wifi`, `dhcp = on`, `rtp_midi = on`, `udp_midi = on`,
   `ftp = on`
 - `[fluidsynth] polyphony = 128` (lower than the 200 default to leave CPU and
@@ -54,11 +57,14 @@ shared network. For a minimal card, set `usb = off`, `mode = off` and `ftp = off
 the device still works with the MiSTer HAT.
 
 The profile's `config.txt` adds `dtoverlay=disable-bt` and sets
-`arm_freq=1200`, the eco profile, in the Pi 3 section. Validate the eco profile
-with a dense FluidSynth passage and `mt32pi-status.txt`: `audio_dropped` must stay
-0 and `audio_queue_percent` must remain stable. If not, remove `arm_freq=1200` or
-lower `[fluidsynth] polyphony`. `hdmi_blanking` is intentionally not set because
-it can disturb the PLLD clock used by I2S.
+`arm_freq=1200`, the eco profile, in the Pi 3 section. The current validation card
+leaves `#arm_freq=1200` commented (full 1.4 GHz) to keep FluidSynth headroom; the
+repo profile enables the 1.2 GHz cap. Decide between them with a dense FluidSynth
+passage and `mt32pi-status.txt`: `audio_dropped` must stay 0 and
+`audio_queue_percent` must remain stable. If not, remove `arm_freq=1200` or lower
+`[fluidsynth] polyphony`. With the optional INA219, `power_monitor = on` makes the
+watts saved measurable. `hdmi_blanking` is intentionally not set because it can
+disturb the PLLD clock used by I2S.
 
 To measure power, set `power_monitor = on` and fit an INA219 (0x40, 100 mOhm
 shunt by default). Without the chip the status file still reports clock,
@@ -90,7 +96,8 @@ the file names do not matter.
 5. Leave the device idle for `power_save_timeout`; the display should switch off
    and the first MIDI note should wake it without a stuck note.
 6. If the OLED works but the OSD does not, check the I2C wiring/address and keep
-   `i2c_baud_rate = 400000` (do not raise it to 1 MHz on a marginal HAT).
+   `i2c_baud_rate = 100000` (400 kHz acknowledges but returns corrupt data; do
+   not raise it on this link).
 7. If you see `Low voltage! Chk PSU`, prefer a short USB cable or a dedicated
    5 V supply for the Pi. Do not enable `avoid_warnings=2` unless the Pi is
    heatsinked and you understand that it also disables throttling.
@@ -98,8 +105,14 @@ the file names do not matter.
 ## 6. Rollback
 
 Copy the backed-up `kernel8.img`, `config.txt` and `mt32-pi.cfg` back to `G:\`.
-The ROMs and SoundFonts can stay; they are data files. The original boot files were
-never modified.
+Restore the kernel and the configuration **together**: the current shipped
+`mt32-pi.cfg` with all its comments is ~18 KiB, and kernels before the 24 KiB
+heap-backed parser reject any file over 16 KiB, silently falling back to the
+built-in defaults (PWM audio, no MiSTer link). The on-card copies made for this
+update are `kernel8-pim32-20261123-before.img`, `mt32-pi.cfg-20261123-before`
+and `config.txt-20261123-before`; `kernel8-prev*.img` and `mt32-pi.cfg.bak*` are
+older rollback points. The ROMs and SoundFonts can stay; they are data files.
+The original boot files were never modified.
 
 ## 7. What changed in the kernel
 
