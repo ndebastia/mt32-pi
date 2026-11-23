@@ -75,6 +75,28 @@ TEST(ShippedConfigParses)
 	CHECK(!strcmp(Config.NetworkHostname, "mt32-pi"));
 }
 
+TEST(MisterProfileParses)
+{
+	// The profile is what the maintainer's card is built from; it must parse
+	// with no warnings and keep the two link settings that were measured.
+	std::filesystem::copy_file(PIM32_SOURCE_ROOT "/sdcard/profiles/mister-3a/mt32-pi.cfg",
+				   Fixture.SDPath("mister-3a.cfg"),
+				   std::filesystem::copy_options::overwrite_existing);
+
+	const unsigned nWarnings = CLogger::Get()->GetCount(LogWarning);
+	CConfig Config;
+	CHECK(Config.Initialize("SD:mister-3a.cfg"));
+	CHECK_EQ(CLogger::Get()->GetCount(LogWarning), nWarnings);
+
+	CHECK(Config.AudioOutputDevice == CConfig::TAudioOutputDevice::I2S);
+	CHECK(Config.AudioI2SShift8);
+	CHECK(Config.ControlMister);
+	CHECK_EQ(Config.SystemI2CBaudRate, 100000);
+	CHECK(Config.LCDType == CConfig::TLCDType::SSD1306I2C);
+	CHECK_EQ(Config.LCDWidth, 128);
+	CHECK_EQ(Config.LCDHeight, 64);
+}
+
 TEST(EveryOptionType)
 {
 	WriteFile(Fixture.SDPath("custom.cfg"),
