@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "python3 .github/hooks/block-external-edits.py",
+        "windows": "python .github\\hooks\\block-external-edits.py",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "command": "python3 .github/hooks/check-kernel-mk.py",
+        "windows": "python .github\\hooks\\check-kernel-mk.py",
+        "timeout": 10
+      }
+    ]
+  }
+}
