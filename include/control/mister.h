@@ -72,10 +72,14 @@ private:
 
 	// A single noisy I2C read must not change the synth. Changes must be seen
 	// twice in a row before they are applied, and read errors are debounced so
-	// that a transient bus glitch does not silence all notes.
+	// that a transient bus glitch does not silence all notes. Writes are
+	// debounced the same way: a read that still succeeds proves the link is
+	// alive, so one unacknowledged config write must be retried, not treated as
+	// a dead link.
 	TMisterStatus m_PendingStatus;
 	unsigned int m_nPendingCount;
 	unsigned int m_nConsecutiveErrors;
+	unsigned int m_nConsecutiveWriteErrors;
 	unsigned int m_nBackoffPolls;
 
 	// The logo is shown on the transition to active. On a noisy bus that

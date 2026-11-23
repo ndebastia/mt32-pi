@@ -49,6 +49,7 @@ CMisterControl::CMisterControl(CI2CMaster* pI2CMaster, TEventQueue& EventQueue)
 	  m_PendingStatus{TMisterSynth::Unknown, 0xFF, 0xFF},
 	  m_nPendingCount(0),
 	  m_nConsecutiveErrors(0),
+	  m_nConsecutiveWriteErrors(0),
 	  m_nBackoffPolls(0),
 	  m_bLogoShown(false),
 	  m_nLogoTicks(0)
@@ -64,9 +65,12 @@ static bool IsValidStatus(const TMisterStatus& Status)
 	    Status.Synth != TMisterSynth::SoundFont)
 		return false;
 
-	// TMT32ROMSet currently has five values (old, new, cm32l, any, all). 0xFF
-	// is not "no ROM set" on the wire: the RTL always drives two bits.
-	if (Status.MT32ROMSet > static_cast<u8>(TMT32ROMSet::All))
+	// The RTL drives two bits (`rom_req = {6'd0, mt32_rom_req}`) and MiSTer
+	// Main cycles the OSD value through 0-2 only: 3 is displayed as
+	// "Unknown" and is never requested. The enum's Any/All are selection
+	// strategies on this side, not wire values, so neither may be accepted.
+	// 0xFF is not "no ROM set" on the wire either.
+	if (Status.MT32ROMSet > static_cast<u8>(TMT32ROMSet::CM32L))
 		return false;
 
 	// 0xFF means "no SoundFont"; every other byte is a valid list index on the
@@ -165,6 +169,11 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 			m_bLogoShown = true;
 		}
 
+		// Record what was just reported to the core, exactly as the change path
+		// does. Leaving this stale made the next poll take the "SystemStatus
+		// changed" branch and re-write the config, which delayed the first real
+		// OSD request by one poll for no reason.
+		m_LastSystemStatus = SystemStatus;
 		m_LastMisterStatus = MisterStatus;
 		bMisterActive = true;
 		return;
@@ -173,10 +182,13 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 	// If the state has been changed by user controls/SysEx, we just need to update the MiSTer status
 	if (SystemStatus != m_LastSystemStatus)
 	{
-		// Write config back to MiSTer
+		// Write config back to MiSTer. A failure is retried on the next poll
+		// (m_LastSystemStatus is deliberately left stale); only three in a row
+		// say that the write direction of the link is dead.
 		if (!WriteConfigToMister(SystemStatus))
 		{
-			ResetState();
+			if (m_nConsecutiveWriteErrors >= 3)
+				ResetState();
 			return;
 		}
 
@@ -207,10 +219,14 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 	// The state has been changed by MiSTer; apply it
 	ApplyConfig(MisterStatus, SystemStatus);
 
-	// Write config back to MiSTer
+	// Write config back to MiSTer. As above, a failed write is retried before
+	// the link is declared dead; ApplyConfig is idempotent for the requests the
+	// core sends (a duplicate switch reports "Already active"/"Already
+	// selected" on the display).
 	if (!WriteConfigToMister(MisterStatus))
 	{
-		ResetState();
+		if (m_nConsecutiveWriteErrors >= 3)
+			ResetState();
 		return;
 	}
 
@@ -251,16 +267,22 @@ bool CMisterControl::WriteConfigToMister(const TMisterStatus& NewStatus)
 	m_nLastWriteResult = m_pI2CMaster->Write(MisterI2CAddress, &NewStatus, sizeof(NewStatus));
 	if (m_nLastWriteResult < 0)
 	{
+		++m_nConsecutiveWriteErrors;
+
 		// Announcing ourselves to an absent MiSTer is expected while the link is
-		// down; only a failure after the link was up is worth an error line.
-		if (bMisterActive)
-			LOGERR("MiSTer write failed");
+		// down; only a failure after the link was up is worth an error line, and
+		// even then the first one is not fatal (reads may still work).
+		if (bMisterActive && m_nConsecutiveWriteErrors == 3)
+			LOGERR("MiSTer write failed; link down");
+		else if (bMisterActive)
+			LOGWARN("MiSTer write failed; retrying");
 		else
 			LOGDBG("MiSTer write failed (no link yet)");
 
 		return false;
 	}
 
+	m_nConsecutiveWriteErrors = 0;
 	++m_nWrites;
 	//LOGDBG("MiSTer Tx: 0x%02x 0x%02x 0x%02x", static_cast<u8>(NewStatus.Synth), NewStatus.MT32ROMSet, NewStatus.SoundFontIndex);
 	return true;
@@ -276,6 +298,7 @@ void CMisterControl::ResetState()
 		bMisterActive = false;
 		m_LastSystemStatus = {TMisterSynth::Unknown, 0xFF, 0xFF};
 		m_LastMisterStatus = {TMisterSynth::Unknown, 0xFF, 0xFF};
+		m_nConsecutiveWriteErrors = 0;
 		// Also clear the diagnostic mirrors: mt32pi-status.txt prints the
 		// last bytes actually read, and keeping the last good triplet while
 		// mister_active=no would present a stale value as if it were current.

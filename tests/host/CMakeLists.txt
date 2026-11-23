@@ -313,6 +313,7 @@ pim32_test(test_sf_switch_race EXPECT ${SFLOAD_EXPECT}
 	MATCH "fluid_synth_sfload|fluid_defsfloader_load|CSoundFontSynth::Reinitialize")
 pim32_test(test_sf_midi_while_rendering)
 pim32_test(test_system_soundfont)
+pim32_test(test_mister_control)
 pim32_test(test_mister_mirror)
 pim32_test(test_system_lcd_race EXPECT race MATCH "CMIDIMonitor|CUserInterface")	# C6, C7
 
