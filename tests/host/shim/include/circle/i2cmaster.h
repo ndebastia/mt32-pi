@@ -20,33 +20,81 @@
 // mt32-pi. If not, see <http://www.gnu.org/licenses/>.
 //
 
-// Fake Circle: I2C master; writes succeed, reads return zeros (host test harness)
+// Fake Circle: I2C master backed by an optional test-controlled slave model.
+//
+// Without a model, writes succeed and reads return zeros, as before. A test
+// installs a CI2CDeviceModel with SetI2CDeviceModel() to simulate real
+// hardware (tests/host/support/misterbus.* models a MiSTer FPGA core). The
+// hook lives in the shim so the product sources stay free of test code.
 #ifndef _circle_i2cmaster_h
 #define _circle_i2cmaster_h
 
 #include <circle/types.h>
 #include <cstring>
 
+class CI2CDeviceModel
+{
+public:
+	virtual ~CI2CDeviceModel() {}
+
+	// Complete transactions, as Circle's CI2CMaster exposes them. A return
+	// value < 0 means the address (or a byte) was not acknowledged.
+	virtual int Read(u8 ucAddress, void* pBuffer, unsigned nCount) = 0;
+	virtual int Write(u8 ucAddress, const void* pBuffer, unsigned nCount) = 0;
+	virtual int WriteReadRepeatedStart(u8 ucAddress, const void* pWriteBuffer, unsigned nWriteCount,
+					   void* pReadBuffer, unsigned nReadCount) = 0;
+};
+
+inline CI2CDeviceModel*& I2CDeviceModelSlot()
+{
+	static CI2CDeviceModel* pModel = nullptr;
+	return pModel;
+}
+
+inline void SetI2CDeviceModel(CI2CDeviceModel* pModel)
+{
+	I2CDeviceModelSlot() = pModel;
+}
+
 class CI2CMaster
 {
 public:
 	CI2CMaster(unsigned nDevice = 1, boolean bFastMode = FALSE, unsigned nConfig = 0) {}
 	boolean Initialize() { return TRUE; }
-	void SetClock(unsigned nClockSpeed) {}
+
+	// Records the clock so a test can assert what was configured.
+	void SetClock(unsigned nClockSpeed) { m_nClockSpeed = nClockSpeed; }
+	unsigned GetClock() const { return m_nClockSpeed; }
 
 	int Read(u8 ucAddress, void* pBuffer, unsigned nCount)
 	{
+		if (CI2CDeviceModel* const pModel = I2CDeviceModelSlot())
+			return pModel->Read(ucAddress, pBuffer, nCount);
+
 		memset(pBuffer, 0, nCount);
 		return static_cast<int>(nCount);
 	}
-	int Write(u8 ucAddress, const void* pBuffer, unsigned nCount) { return static_cast<int>(nCount); }
+	int Write(u8 ucAddress, const void* pBuffer, unsigned nCount)
+	{
+		if (CI2CDeviceModel* const pModel = I2CDeviceModelSlot())
+			return pModel->Write(ucAddress, pBuffer, nCount);
+
+		return static_cast<int>(nCount);
+	}
 
 	int WriteReadRepeatedStart(u8 ucAddress, const void* pWriteBuffer, unsigned nWriteCount,
 				   void* pReadBuffer, unsigned nReadCount)
 	{
+		if (CI2CDeviceModel* const pModel = I2CDeviceModelSlot())
+			return pModel->WriteReadRepeatedStart(ucAddress, pWriteBuffer, nWriteCount,
+							      pReadBuffer, nReadCount);
+
 		memset(pReadBuffer, 0, nReadCount);
 		return static_cast<int>(nReadCount);
 	}
+
+private:
+	unsigned m_nClockSpeed = 0;
 };
 
 #endif
