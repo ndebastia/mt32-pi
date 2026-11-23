@@ -35,9 +35,12 @@
 
 LOGMODULE("config");
 
-// A configuration file is small by design; anything larger is either a mistake
-// or an attempt to exhaust the stack of the task that parses it.
-static constexpr UINT ConfigMaxSize = 16 * 1024;
+// The shipped configuration with all its comments is ~18 KiB, so 16 KiB left
+// no room for documentation (both sdcard files sat within a few bytes of the
+// old limit). The buffer is read on the heap, not the stack: a 24 KiB frame on
+// top of the boot stack was the original reason for the tight bound. The cap
+// still rejects anything that looks like an attempt to exhaust memory.
+static constexpr UINT ConfigMaxSize = 24 * 1024;
 
 static bool ParseInteger(const char* pString, int* pOut, int nBase, int nMin, int nMax)
 {
@@ -120,24 +123,33 @@ bool CConfig::Initialize(const char* pPath)
 		return false;
 	}
 
-	char Buffer[ConfigMaxSize + 1];
+	char* const pBuffer = new char[ConfigMaxSize + 1];
+	if (!pBuffer)
+	{
+		LOGERR("Out of memory reading config file '%s'", pPath);
+		f_close(&File);
+		return false;
+	}
+
 	const UINT nSize = static_cast<UINT>(nFileSize);
 	UINT nRead = 0;
 
-	if (f_read(&File, Buffer, nSize, &nRead) != FR_OK)
+	if (f_read(&File, pBuffer, nSize, &nRead) != FR_OK)
 	{
 		LOGERR("Error reading config file '%s'", pPath);
+		delete[] pBuffer;
 		f_close(&File);
 		return false;
 	}
 
 	// Ensure null-terminated
-	Buffer[nRead] = '\0';
+	pBuffer[nRead] = '\0';
 
-	const int nResult = ini_parse_string(Buffer, INIHandler, this);
+	const int nResult = ini_parse_string(pBuffer, INIHandler, this);
 	if (nResult > 0)
 		LOGWARN("Config parse error on line %d", nResult);
 
+	delete[] pBuffer;
 	f_close(&File);
 	return nResult >= 0;
 

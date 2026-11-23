@@ -166,7 +166,8 @@ TEST(OutOfRangeValuesKeepDefaults)
 
 TEST(OversizedConfigRejected)
 {
-	std::string Text(17 * 1024, '#');
+	// The limit is 24 KiB; 25 KiB of comment text must be refused, not parsed.
+	std::string Text(25 * 1024, '#');
 	Text += "\n[system]\nverbose = on\n";
 	WriteFile(Fixture.SDPath("oversized.cfg"), Text.c_str());
 
