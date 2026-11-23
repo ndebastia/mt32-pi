@@ -367,7 +367,7 @@ size_t CSoundFontSynth::Render(s16* pOutBuffer, size_t nFrames)
 void CSoundFontSynth::ReportStatus() const
 {
 	if (m_pUI)
-		m_pUI->ShowSystemMessage(m_SoundFontManager.GetSoundFontName(m_nCurrentSoundFontIndex));
+			m_pUI->ShowSystemMessage(m_SoundFontManager.GetSoundFontName(GetSoundFontIndex()));
 }
 
 void CSoundFontSynth::UpdateLCD(CLCD& LCD, unsigned int nTicks)
@@ -381,7 +381,7 @@ void CSoundFontSynth::UpdateLCD(CLCD& LCD, unsigned int nTicks)
 bool CSoundFontSynth::SwitchSoundFont(size_t nIndex)
 {
 	// Is this SoundFont already active?
-	if (m_nCurrentSoundFontIndex == nIndex)
+		if (GetSoundFontIndex() == nIndex)
 	{
 		if (m_pUI)
 			m_pUI->ShowSystemMessage("Already selected!");
@@ -411,7 +411,7 @@ bool CSoundFontSynth::SwitchSoundFont(size_t nIndex)
 		return false;
 	}
 
-	m_nCurrentSoundFontIndex = nIndex;
+	__atomic_store_n(&m_nCurrentSoundFontIndex, nIndex, __ATOMIC_RELEASE);
 
 	LOGNOTE("Loaded \"%s\"", m_SoundFontManager.GetSoundFontName(nIndex));
 	if (m_pUI)

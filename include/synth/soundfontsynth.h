@@ -50,7 +50,11 @@ public:
 	virtual void UpdateLCD(CLCD& LCD, unsigned int nTicks) override;
 
 	bool SwitchSoundFont(size_t nIndex);
-	size_t GetSoundFontIndex() const { return m_nCurrentSoundFontIndex; }
+	// Read from core 1 (the MiSTer poll and the boot status) while core 0
+	// switches the SoundFont. GCC's __atomic builtins give a single acquire
+	// load on every supported width, with no lock and no yield; TSan
+	// understands them in the host harness.
+	size_t GetSoundFontIndex() const { return __atomic_load_n(&m_nCurrentSoundFontIndex, __ATOMIC_ACQUIRE); }
 	CSoundFontManager& GetSoundFontManager() { return m_SoundFontManager; }
 
 private:
@@ -98,7 +102,10 @@ private:
 	bool m_bRenderErrorLogged;
 
 	u16 m_nPercussionMask;
-	size_t m_nCurrentSoundFontIndex;
+
+	// Written on core 0, read on core 1: always through __atomic_* (see
+	// GetSoundFontIndex).
+	mutable size_t m_nCurrentSoundFontIndex;
 
 	TChannelState m_ChannelState[16];
 
