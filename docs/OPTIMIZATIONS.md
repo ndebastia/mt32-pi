@@ -167,6 +167,14 @@ top of the running core, which is why `ssd1306.cpp` sends the full frame while `
 diff is kept, so a static screen still costs no traffic. Only the SSD1306 128x64 layout can be reassembled;
 SH1106 and character displays still control the synth but get a boot warning that the mirror will not match.
 
+**The mirror is rate-limited, because one frame is expensive.** A full frame is 1025 bytes: 1025 x 9 bits at the
+100 kHz this link needs is **~92 ms of blocking bus time**, while the UI redraws every `LCDUpdatePeriodMillis`
+= 32 ms. An animated screen (the channel level bars) therefore asked for a frame every 32 ms and could never be
+served: the bus stayed busy, the `0x45` control link that shares it collected read errors
+(`mister_read_errors`), and the unit could become unstable. `WriteFrameBuffer()` now emits at most one full
+frame every `MisterMirrorIntervalMillis` = 200 ms (~46% of the bus at worst, ~5 fps), keeps the pending drawing
+so nothing is lost, and still bypasses the limit for forced updates. A static screen remains free.
+
 **The I2S receiver keeps 16 bits per slot.** `i2s_proc` in `sys/mt32pi.sv` counts bit clocks within a
 word-select half and stops after 16 (`~i2s_cnt[4]`), so the first 16 bits of the 32-bit slot are the whole
 sample. A right-justified 24-bit sample reaches it as sign extension plus the 8 most significant data bits,

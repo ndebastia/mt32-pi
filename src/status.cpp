@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "lcd/mirror.h"
 #include "status.h"
 
 CSystemStatus::CSystemStatus()
@@ -195,6 +196,7 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"sample_rate=%u\n"
 		"chunk_size=%u\n"
 		"i2c_baud_rate=%u\n"
+		"mirror_interval_ms=%u\n"
 		"clock_hz=%u\n"
 		"temperature_c=%u\n"
 		"throttled=0x%08x\n"
@@ -229,6 +231,7 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_nSampleRate,
 		m_nChunkSize,
 		m_nI2CBaudRate,
+		MisterMirrorIntervalMillis,
 		m_nClockRate,
 		m_nTemperature,
 		m_nThrottledStatus,

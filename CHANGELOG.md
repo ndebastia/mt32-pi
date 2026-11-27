@@ -57,6 +57,12 @@ a real OSD request instead of spending a cycle re-synchronising.
 
 ### Fixed
 
+- The full-frame MiSTer display mirror is now RATE-LIMITED. One 128x64 frame is 1025 bytes, which is about
+92 ms of blocking I2C at the 100 kHz this link needs, while the UI redraws every 32 ms: an ANIMATED screen (the
+channel level bars) therefore kept the bus busy almost permanently and starved the 0x45 control link that
+shares it (`mister_read_errors` climbing), to the point of destabilising the Pi. Full frames are now sent at
+most every 200 ms (~46% of the bus at worst); a static screen still costs nothing, and a deferred frame is
+never truncated because every frame is self-contained.
 - A system message containing `%` was passed to `snprintf()` as the format string, so a SoundFont or ROM name
 such as `100%d Piano` printed garbage and could read stray varargs. It is printed as data (`%s`) now.
 - The OLED no longer corrupts the MiSTer's display mirror: the core snoops every byte written to the display

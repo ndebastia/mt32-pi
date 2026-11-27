@@ -20,6 +20,7 @@
 // mt32-pi. If not, see <http://www.gnu.org/licenses/>.
 //
 
+#include <circle/timer.h>
 #include <type_traits>
 
 #include "lcd/drivers/ssd1306.h"
@@ -158,7 +159,9 @@ CSSD1306::CSSD1306(CI2CMaster* pI2CMaster, u8 nAddress, u8 nWidth, u8 nHeight, T
 	  m_Mirror(Mirror),
 
 	  m_FrameBuffers{{0x40, {0}}, {0x40, {0}}},
-	  m_nCurrentFrameBuffer(0)
+          m_nCurrentFrameBuffer(0),
+          m_nMisterFrameTick(0),
+          m_bMisterFramePending(false)
 {
 }
 
@@ -233,11 +236,21 @@ void CSSD1306::WriteCommands(const u8* pCommands, size_t nSize) const
 	m_pI2CMaster->Write(m_nAddress, Buffer, nSize + 1);
 }
 
+/* S278 (2026-11-26) — CADENCE MINIMALE DES TRAMES COMPLÈTES DU MIROIR MiSTer.
+ *
+ * Chiffres mesurés/calculés sur le lien réel (`i2c_baud_rate = 100000`) : une
+ * trame de 1025 octets coûte 1025 × 9 / 100 kHz ≈ 92 ms de bus bloquant, alors
+ * que l'UI redessine toutes les `LCDUpdatePeriodMillis` = 32 ms.  Avec un
+ * écran ANIMÉ (barres de niveau, égaliseur) le bus était donc occupé en
+ * permanence : le lien de contrôle `0x45`, qui partage ce bus, prenait des
+ * erreurs de lecture (`mister_read_errors`), et le Pi pouvait devenir
+ * instable au point de perdre son FTP.  Un écran STATIQUE ne coûte rien (le
+ * diff de trame est conservé), l'animation est simplement plafonnée.
+ *
+ * 200 ms ⇒ ~46 % du bus au pire, soit ~5 trames/s : assez pour l'OSD et pour
+ * suivre un curseur de menu, volontairement incapable de saturer le lien. */
 void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 {
-	// Reset start line
-	WriteCommand(SetStartLine | 0x00);
-
 	const size_t nFrameBufferSize = m_nWidth * m_nHeight / 8;
 	const u8* const pCurrent = m_FrameBuffers[m_nCurrentFrameBuffer].FrameBuffer;
 	const u8* const pPrevious = m_FrameBuffers[(m_nCurrentFrameBuffer + 1) % 2].FrameBuffer;
@@ -253,12 +266,36 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 	const bool bMisterMirror = CConfig::Get() && CConfig::Get()->ControlMister;
 	if (bForceFullUpdate || bMisterMirror)
 	{
-		if (bForceFullUpdate || memcmp(pCurrent, pPrevious, nFrameBufferSize) != 0)
+		if (!bForceFullUpdate)
 		{
-			m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
+			/* S278 : cadence le miroir.  Ne rien envoyer quand rien n'a changé
+			 * (écran statique) et, quand l'écran bouge, n'émettre qu'aux
+			 * créneaux autorisés.  `m_bMisterFramePending` retient qu'un
+			 * dessin a été sauté : la prochaine échéance l'enverra même si la
+			 * trame ne diffère plus de la précédente — une trame complète
+			 * étant autoportante, un envoi différé n'ampute rien. */
+			const bool bChanged = memcmp(pCurrent, pPrevious, nFrameBufferSize) != 0;
+			if (!bChanged && !m_bMisterFramePending)
+				return;
+
+			const unsigned nNow = CTimer::GetClockTicks();
+			if ((nNow - m_nMisterFrameTick) < Utility::MillisToTicks(MisterMirrorIntervalMillis))
+			{
+				m_bMisterFramePending = true;
+				return;
+			}
 		}
+
+		// Reset start line
+		WriteCommand(SetStartLine | 0x00);
+		m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
+		m_nMisterFrameTick = CTimer::GetClockTicks();
+		m_bMisterFramePending = false;
 		return;
 	}
+
+	// Reset start line
+	WriteCommand(SetStartLine | 0x00);
 
 	// Send only the 8-pixel pages whose contents changed. A static screen then
 	// costs no I2C traffic at all, and a one-line update costs one page instead
