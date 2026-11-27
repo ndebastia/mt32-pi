@@ -65,12 +65,16 @@ static bool IsValidStatus(const TMisterStatus& Status)
 	    Status.Synth != TMisterSynth::SoundFont)
 		return false;
 
-	// The RTL drives two bits (`rom_req = {6'd0, mt32_rom_req}`) and MiSTer
-	// Main cycles the OSD value through 0-2 only: 3 is displayed as
-	// "Unknown" and is never requested. The enum's Any/All are selection
-	// strategies on this side, not wire values, so neither may be accepted.
-	// 0xFF is not "no ROM set" on the wire either.
-	if (Status.MT32ROMSet > static_cast<u8>(TMT32ROMSet::CM32L))
+	// S270 (2026-11-25) — THE CORE DRIVES THREE BITS.  MissFloppy's Minimig
+	// sends `rom_req = {status[56], status[36:35]}` (S217): values 0..4, i.e.
+	// MT32Old, MT32New, CM32L, Any and All are ALL legal wire values.  The
+	// upstream check stopped at CM32L because the stock core only had two
+	// bits; with three, rejecting 3/4 turned a perfectly valid request into a
+	// bus error — three in a row and the link backoffs, the MiSTer shows
+	// "not detected" and the OSD lockout hides the very setting that caused
+	// it.  Any/All are selection strategies the synth resolves itself.
+	// Anything above All, and 0xFF ("no ROM set"), remain rejected.
+	if (Status.MT32ROMSet > static_cast<u8>(TMT32ROMSet::All))
 		return false;
 
 	// 0xFF means "no SoundFont"; every other byte is a valid list index on the
