@@ -177,12 +177,14 @@ so nothing is lost, and still bypasses the limit for forced updates. A static sc
 
 **The I2S receiver keeps 16 bits per slot.** `i2s_proc` in `sys/mt32pi.sv` counts bit clocks within a
 word-select half and stops after 16 (`~i2s_cnt[4]`), so the first 16 bits of the 32-bit slot are the whole
-sample. A right-justified 24-bit sample reaches it as sign extension plus the 8 most significant data bits,
-roughly 48 dB down. `[audio] i2s_shift8` left-justifies the sample, and the firmware now forces that layout
-while `mister = on` instead of relying on the option. **The amplitude on hardware is still unconfirmed**: the
-unit under test showed no change, which is better explained by a transport fault upstream of the FPGA. What
-is established from the RTL is the 16-bit latch; what is not is that a working link delivers the expected
-level, because nothing measures what the FPGA actually latched.
+sample. **Le pré-décalage `i2s_shift8` est RETIRÉ le 2026-11-27 : il était FAUX.** Il supposait qu'il
+fallait justifier à gauche l'échantillon pour que le FPGA lise les bons bits. Deux faits le réfutent :
+`dwhinham/mt32-pi` n'a **jamais** eu cette option, ni dans `v0.18.0` ni dans `main` — c'était une
+invention de ce fork, jamais validée sur matériel ; et la mesure finale est sans appel, audio muet sous
+**ao486 comme sous Minimig** avec ce build alors que l'image d'origine fonctionne sur le même matériel.
+Le chemin d'échantillons est donc revenu **à l'identique de l'amont** : `FloatBuffer[i] *
+Sample24BitMax` avec `Format = SoundFormatSigned24_32`. Ce que le RTL établit reste vrai (la capture
+de 16 bits par créneau) ; ce qui était faux, c'est la conclusion qu'on en tirait sur l'alignement.
 
 That last point is a missing measurement, not an open code path. `audio_peak_permille` reports the peak the Pi
 *rendered*; there is no readback of `mt32_i2s_l/r`, and the I2S transport on the test unit never passed audio,

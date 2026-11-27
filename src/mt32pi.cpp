@@ -937,19 +937,6 @@ void CMT32Pi::UITask()
 
 // Scaling to 24 bits and then shifting left by 8 would overflow a signed 32-bit
 // word above full scale, so clamp first when the left-justified layout is on.
-static s32 ScaleSample(float fSample, bool bLeftJustify, float fScale)
-{
-	if (bLeftJustify)
-	{
-		if (fSample > 1.0f)
-			fSample = 1.0f;
-		else if (fSample < -1.0f)
-			fSample = -1.0f;
-	}
-
-	return static_cast<s32>(fSample * fScale);
-}
-
 void CMT32Pi::AudioTask()
 {
 	LOGNOTE("Audio task on Core 2 starting up");
@@ -961,15 +948,6 @@ void CMT32Pi::AudioTask()
 	const bool bReversedStereo = m_pConfig->AudioReversedStereo;
 	const u8 nBytesPerSample = bI2S ? sizeof(s32) : (sizeof(s8) * 3);
 	const u8 nBytesPerFrame = 2 * nBytesPerSample;
-
-	// The MiSTer core latches the first 16 bits of every I2S slot, so it only
-	// sees the MSBs of the stream. Left-justifying the 24-bit sample in the
-	// 32-bit word (shift 8) is the layout that receiver expects; a plain I2S DAC
-	// wants the right-justified layout Circle produces, so this is opt-in --
-	// except when the MiSTer link is on, where the FPGA is the receiver by
-	// definition and a right-justified sample arrives roughly 48 dB down.
-	const bool bLeftJustify = bI2S && (m_pConfig->AudioI2SShift8 || m_pConfig->ControlMister);
-	const float fSampleScale = bLeftJustify ? Sample24BitMax * 256.0f : Sample24BitMax;
 
 	const size_t nQueueSizeFrames = m_pSound->GetQueueSizeFrames();
 
@@ -1028,8 +1006,8 @@ void CMT32Pi::AudioTask()
 			{
 				s32* const pLeftSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
 				s32* const pRightSample = reinterpret_cast<s32*>(IntBuffer + (i + 1) * nBytesPerSample);
-				*pLeftSample = ScaleSample(FloatBuffer[i + 1], bLeftJustify, fSampleScale);
-				*pRightSample = ScaleSample(FloatBuffer[i], bLeftJustify, fSampleScale);
+				*pLeftSample = FloatBuffer[i + 1] * Sample24BitMax;
+				*pRightSample = FloatBuffer[i] * Sample24BitMax;
 
 				const float fLeft = std::fabs(FloatBuffer[i + 1]);
 				const float fRight = std::fabs(FloatBuffer[i]);
@@ -1045,7 +1023,7 @@ void CMT32Pi::AudioTask()
 			for (size_t i = 0; i < nFrames * nChannels; ++i)
 			{
 				s32* const pSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
-				*pSample = ScaleSample(FloatBuffer[i], bLeftJustify, fSampleScale);
+				*pSample = FloatBuffer[i] * Sample24BitMax;
 
 				const float fSample = std::fabs(FloatBuffer[i]);
 				if (fSample > fPeak)
