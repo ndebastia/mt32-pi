@@ -143,6 +143,16 @@ void CSystemStatus::SetMister(bool bActive, u8 nSynth, u8 nROMSet, u8 nSoundFont
 	m_Lock.Release();
 }
 
+void CSystemStatus::SetMisterResults(int nReadResult, int nWriteResult)
+{
+	m_Lock.Acquire();
+
+	m_nMisterReadResult = nReadResult;
+	m_nMisterWriteResult = nWriteResult;
+
+	m_Lock.Release();
+}
+
 void CSystemStatus::SetPower(bool bPresent, unsigned nBusMillivolts, int nCurrentMilliamps,
 			     int nPowerMilliwatts)
 {
@@ -156,12 +166,22 @@ void CSystemStatus::SetPower(bool bPresent, unsigned nBusMillivolts, int nCurren
 	m_Lock.Release();
 }
 
-void CSystemStatus::SetMisterResults(int nReadResult, int nWriteResult)
+void CSystemStatus::SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls,
+				   unsigned nRecoveries, unsigned nPcmCtl, unsigned nPcmCs,
+				   unsigned nPcmMode, unsigned nPllDCtl, unsigned nDmaActive,
+				   unsigned nDmaError)
 {
 	m_Lock.Acquire();
 
-	m_nMisterReadResult = nReadResult;
-	m_nMisterWriteResult = nWriteResult;
+	m_nAudioNeedDataCalls = nNeedDataCalls;
+	m_nAudioStalls = nStalls;
+	m_nAudioRecoveries = nRecoveries;
+	m_nPcmCtl = nPcmCtl;
+	m_nPcmCs = nPcmCs;
+	m_nPcmMode = nPcmMode;
+	m_nPllDCtl = nPllDCtl;
+	m_nDmaActive = nDmaActive;
+	m_nDmaError = nDmaError;
 
 	m_Lock.Release();
 }
@@ -207,6 +227,15 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"audio_sleeps=%u\n"
 		"audio_dropped=%u\n"
 		"audio_peak_permille=%u\n"
+		"audio_need_data=%u\n"
+		"audio_stalls=%u\n"
+		"audio_recoveries=%u\n"
+		"pcm_ctl=0x%08x\n"
+		"pcm_cs=0x%08x\n"
+		"pcm_mode=0x%08x\n"
+		"plld_ctl=0x%08x\n"
+		"dma_active=0x%04x\n"
+		"dma_error=0x%04x\n"
 		"midi_messages=%u\n"
 		"mister_active=%s\n"
 		"mister_status=0x%02x,0x%02x,0x%02x\n"
@@ -242,6 +271,15 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_nAudioSleepCalls,
 		m_nAudioDropped,
 		m_nAudioPeakPermille,
+		m_nAudioNeedDataCalls,
+		m_nAudioStalls,
+		m_nAudioRecoveries,
+		m_nPcmCtl,
+		m_nPcmCs,
+		m_nPcmMode,
+		m_nPllDCtl,
+		m_nDmaActive,
+		m_nDmaError,
 		m_nMIDIMessages,
 		m_bMisterActive ? "yes" : "no",
 		static_cast<unsigned>(m_nMisterSynth),

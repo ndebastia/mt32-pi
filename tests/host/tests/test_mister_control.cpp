@@ -199,14 +199,20 @@ TEST(MisterUndefinedROMSetIsRejected)
 	TLink Link;
 	TMisterStatus System = {TMisterSynth::MT32, 0, 0xFF};
 
-	// The RTL carries two bits, but 3 is "Unknown" in MiSTer Main and is
-	// never requested; treating it as valid would switch to a set that
-	// does not exist.
+	// S270: the core drives three bits, so MT32Old, MT32New, CM32L, Any and All
+	// (0..4) are all legal wire values, and 3 must be accepted rather than
+	// turned into three bus errors that back the link off.
 	Link.Bus.SetRequestedROMSet(3);
 	Link.Control.Update(System);
-	CHECK(!Link.Control.IsActive());
-	// Whatever the announce path wrote, it must not be the invalid value.
-	CHECK_EQ(Link.Bus.WrittenROMSet(), 0u);
+	CHECK(Link.Control.IsActive());
+	CHECK_EQ(Link.Bus.WrittenROMSet(), 3u);
+
+	// 0xFF ("no ROM set") and anything above All stay rejected.
+	TLink Undefined;
+	TMisterStatus UndefinedSystem = {TMisterSynth::MT32, 0, 0xFF};
+	Undefined.Bus.SetRequestedROMSet(0xFF);
+	Undefined.Control.Update(UndefinedSystem);
+	CHECK(!Undefined.Control.IsActive());
 }
 
 TEST(MisterMuteResetsOnceAndTheNextReadClearsIt)

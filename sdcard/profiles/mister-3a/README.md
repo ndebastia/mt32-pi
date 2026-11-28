@@ -3,11 +3,9 @@
 Copy these two files over `config.txt` and `mt32-pi.cfg` at the root of the SD
 card. They reproduce the card used for the Pi 3A+ + MiSTer HAT validation:
 
-- I2S audio back to the MiSTer, left-justified (`i2s_shift8 = on`). The FPGA's
-  I2S receiver keeps only the first 16 bits of each slot; a right-justified
-  sample arrives roughly 48 dB down. The firmware also forces this layout while
-  `mister = on`, but the profile states it so an A/B test with the link disabled
-  stays correct.
+- I2S audio back to the MiSTer. The FPGA's I2S receiver keeps only the first 16
+  bits of each slot; the sample packing is exactly upstream's
+  (`SoundFormatSigned24_32`, `f * (2^23 - 1)`).
 - `mister = on`, I2C at **100000 Hz** (measured: 400 kHz acknowledges but a
   large share of reads come back as `0x00`/`0xfe`), I2C OLED 128x64 (SSD1306 at
   0x3C). The on-screen display mirror is rebuilt by the core from one

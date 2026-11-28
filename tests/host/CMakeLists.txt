@@ -313,6 +313,10 @@ pim32_test(test_sf_switch_race EXPECT ${SFLOAD_EXPECT}
 	MATCH "fluid_synth_sfload|fluid_defsfloader_load|CSoundFontSynth::Reinitialize")
 pim32_test(test_sf_midi_while_rendering)
 pim32_test(test_system_soundfont)
+# The stall request and the counters are the same volatile + DataMemBarrier
+# handshake the rest of the audio task uses (m_bAudioDataNeeded, m_bRunning),
+# which ThreadSanitizer reports as a race by design.
+pim32_test(test_audio_stall EXPECT race MATCH "CMT32Pi::AudioTask")
 pim32_test(test_mister_control)
 pim32_test(test_mister_mirror)
 # Same UI task vs midi-monitor/system-message race as test_system_lcd_race (C6/C7)

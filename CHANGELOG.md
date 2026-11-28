@@ -18,12 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional INA219 support (`power_monitor`, `ina219_address`, `ina219_shunt_milliohms`) for real bus voltage, current and watts, plus `scripts/dev/power-log.py` to collect a CSV time series over FTP.
 - `docs/MISTER-PROTOCOL.md`: change map and backward-compatible version/CRC proposal for the 3-byte MiSTer control structure.
 - Link diagnostics in `mt32pi-status.txt`: the I2C inventory taken at boot (`i2c_devices`), the last three bytes actually read from the MiSTer (`mister_status`), link counters (`mister_read_errors`, and `mister_writes` which counts successful writes only and therefore doubles as a slave-present witness), the peak sample rendered since the previous snapshot (`audio_peak_permille`), and the configuration in force (`output`, `lcd`, `mister_enabled`, `sample_rate`, `chunk_size`). A silent MiSTer link can now be told apart from a silent synthesizer with one FTP fetch.
-- Opt-in `[audio] i2s_shift8` for the MiSTer link. The core's I2S receiver latches the **first 16 bits** of
-every slot, so a right-justified 24-bit sample reaches it as sign extension plus 8 data bits, roughly 48 dB down.
-Setting it to `on` left-justifies the sample in the 32-bit word, which is the layout that receiver expects. It
-stays off by default because a plain I2S DAC wants the right-justified layout Circle produces, and is forced on
-while `mister = on`.
-- The shipped `mt32-pi.cfg` now documents `[audio] i2s_shift8`, which existed only in `config.def`, and its
+- The shipped `mt32-pi.cfg` documents every option the parser accepts, and its
 documented ranges match the parser again (LCD dimensions, SoundFont index, polyphony, SoundFont switch timeout,
 and the missing HDMI value for `output_device`).
 - Raw I2C results in `mt32pi-status.txt`: the Circle return codes of the last MiSTer read and write
@@ -56,6 +51,31 @@ display whose page writes the core cannot reassemble into the on-screen mirror.
 a real OSD request instead of spending a cycle re-synchronising.
 
 ### Fixed
+
+- **Audio DMA stalls are detected and repaired.** Measured 2026-11-28: `audio_renders` froze at 1875,
+  `audio_queue_percent` sat at 100 and the FPGA saw no bit clock on any User Port pin, while
+  `audio_active` still reported the device as running. The audio core now times a queue that stays full
+  (250 ms, about 47 chunks), asks the main task to re-arm the PCM clock, and counts the event:
+  `audio_stalls` / `audio_recoveries` in `mt32pi-status.txt`. The root cause is the VideoCore firmware
+  parking PLLD (the clock source Circle selects for I2S) once it decides no HDMI display is attached:
+  `CM_PCMCTL` still selects it, BCLK stops, the PCM FIFO never drains and Circle's DMA blocks on it with
+  no error. `sdcard/config.txt` now sets `hdmi_force_hotplug=1` so the PLL is never parked, and the
+  recovery path un-parks PLLD and cycles the clock generator if it happens anyway.
+- **The I2S slot carries the sample in its top bits again.** I2S is left-justified by definition, so a
+  24-bit sample belongs in the top of a 32-bit slot; the right-justified 24-in-32 word the reverted code
+  produced sent eight leading zero bits, which reached the MiSTer core (it keeps the first 16 bits of a
+  slot) about 48 dB down. The conversion is now `f * (2^23 - 1) * 256` with a clamp, applied to I2S
+  only, and gated by `test_system_mister`.
+- The OLED mirror no longer delays the first frame after boot: a tick of 0 could not be told apart from
+  "never sent", so the rate limiter suppressed the initial paint of the core's on-screen display.
+- The retired `[audio] i2s_shift8` option is gone from the configuration and from both shipped cards; it
+  was a no-op after the sample packing moved back into the code.
+- `test_mister_control` and the bus model follow the core's three-bit ROM-set field (S270: values 0-4 are
+  valid, 0xFF is not), and `test_system_soundfont` compares against one 24-bit LSB instead of exactly
+  zero, which FluidSynth's idle output never was once the samples are left-justified.
+- `mt32pi-status.txt` gained `audio_need_data`, `audio_stalls`, `audio_recoveries` and the raw
+  `pcm_ctl`, `pcm_cs`, `pcm_mode`, `plld_ctl`, `dma_active` and `dma_error` registers, so a silent link
+  can be attributed to the clock, the peripheral or the DMA without a logic analyser.
 
 - The full-frame MiSTer display mirror is now RATE-LIMITED. One 128x64 frame is 1025 bytes, which is about
 92 ms of blocking I2C at the 100 kHz this link needs, while the UI redraws every 32 ms: an ANIMATED screen (the

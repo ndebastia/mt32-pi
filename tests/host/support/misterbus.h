@@ -78,7 +78,7 @@ namespace pim32
 		void SetFloating(bool bFloating);		// ACK, but every byte reads 0xFF
 		void SetRejectWrites(bool bReject);		// reads work, writes are NAKed
 		void SetRequestedMode(u8 nMode);		// 0xA1 MT-32, 0xA2 SoundFont
-		void SetRequestedROMSet(u8 nROMSet);		// two bits; 0-2 are valid
+		void SetRequestedROMSet(u8 nROMSet);		// three bits (S270); 0-4 are valid
 		void SetRequestedSoundFont(u8 nIndex);
 		void SetReset(bool bReset);			// "Reset Hanging Notes"
 

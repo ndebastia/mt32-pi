@@ -62,7 +62,13 @@ public:
 
         int Write(const void* pBuffer, size_t nCount);
         unsigned GetQueueSizeFrames() const { return m_nQueueFrames; }
-        unsigned GetQueueFramesAvail() { return 0; }
+        unsigned GetQueueFramesAvail() { return IsStalled() ? m_nQueueFrames : 0; }
+
+        // Models a DMA that has stopped consuming: the queue reports itself full,
+        // so AudioTask() waits for a refill that never arrives. test_audio_stall
+        // uses it to prove the watchdog notices and that audio resumes.
+        static void SetStalled(bool bStalled);
+        static bool IsStalled();
         void RegisterNeedDataCallback(TSoundDataCallback* pCallback, void* pParam)
         {
                 (void) pCallback;

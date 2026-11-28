@@ -62,7 +62,7 @@ namespace pim32
 	void CMisterBusModel::SetRequestedROMSet(u8 nROMSet)
 	{
 		std::lock_guard<std::mutex> Guard(m_Lock);
-		m_nRequestedROMSet = nROMSet & 0x03;
+		m_nRequestedROMSet = nROMSet & 0x07;
 	}
 
 	void CMisterBusModel::SetRequestedSoundFont(u8 nIndex)
@@ -200,7 +200,7 @@ namespace pim32
 				else if (i == 0)
 					pBytes[i] = m_bReset ? 0xA0 : (m_nRequestedMode == 0xA2 ? 0xA2 : 0xA1);
 				else if (i == 1)
-					pBytes[i] = m_nRequestedROMSet & 0x03;
+					pBytes[i] = m_nRequestedROMSet & 0x07;
 				else
 					pBytes[i] = m_nRequestedSoundFont;
 			}

@@ -205,6 +205,42 @@ Diagnosis order that actually discriminates:
 5. `output_device = pwm` plus headphones on the Pi's jack — proves the whole Pi-side chain, since it bypasses
    the I2S link entirely.
 
+## The I2S bit clock stops with PLLD (measured 2026-11-28)
+
+The link produced no sound at all while every other sign of life was normal:
+
+```
+audio_active=yes  audio_queue_percent=100  audio_renders=1875  audio_sleeps=37255847
+audio_dropped=0   midi_messages=8101       mister_status=0xa1,0x00,0x00
+```
+
+`dbg_mt32_bclk_pin` was 0 and `dbg_mt32_sample` was 0 in the core, i.e. no transitions on **any** User Port
+input, so the Pi was not generating BCLK at all.  Circle's `CI2SSoundBaseDevice` selects PLLD as the PCM clock
+source once, in its constructor, and never re-arms it.  The VideoCore firmware parks PLLD when it decides that
+no HDMI display is attached, and `CM_PCMCTL` keeps selecting a stopped PLL: BCLK disappears, the PCM transmit
+FIFO never drains, and the DMA stays blocked on a chunk that can never complete.  Nothing in Circle reports it,
+and `IsActive()` still says the device is running — which is exactly the signature above.
+
+Two changes, one preventive and one curative:
+
+- `sdcard/config.txt` sets `hdmi_force_hotplug=1`, so the firmware always believes a display is attached and
+  never parks the display PLL.  `hdmi_blanking` stays unset for the same reason.
+- `CMT32Pi::AudioTask()` times a queue that stays full (`AudioStallTimeoutMillis` = 250 ms, about 47 chunks)
+  and asks the main task to run `CheckAudioStall()`, which un-parks PLLD, cycles `CM_PCMCTL` and clears the
+  transmit FIFO so the blocked chunk completes.  One attempt per episode, at most one log line per 30 s;
+  `audio_stalls` and `audio_recoveries` count every event.  The device is never destroyed: the DMA channel is
+  blocked, not failed, so Circle's state machine is still `StateRunning` and its destructor asserts.
+
+The status file carries the raw registers (`pcm_ctl`, `pcm_cs`, `pcm_mode`, `plld_ctl`, `dma_active`,
+`dma_error`) and the DMA callback count (`audio_need_data`), so the next capture says whether the clock, the
+peripheral or the DMA stopped.
+
+**The sample packing was not the cause of that silence.**  A right-justified 24-in-32 word does reach the core
+about 48 dB down — it keeps the first 16 bits of the slot — and that had to be fixed as well, but the
+`i2s_shift8` experiment was measured on a build whose clock had already stopped, so its verdict was worthless.
+The packing now lives in the code, for I2S only: `f * (2^23 - 1) * 256`, clamped to full scale, which is the
+left-justified layout I2S defines and the layout `test_system_mister` gates.
+
 ## Web GUI
 
 **Not included in this iteration.** The existing forks with a web UI (`rtzor`,

@@ -122,6 +122,12 @@ private:
 	void UITask();
 	void AudioTask();
 
+	// Audio stall recovery. The audio core only raises the request; the main
+	// task re-arms the PCM clock, because the device lifecycle lives there.
+	void CheckAudioStall();
+	static void KickI2SClock();
+	void ReadI2SHardwareState();
+
 	void UpdateUSB(bool bStartup = false);
 	void UpdateNetwork();
 	void UpdateMIDI();
@@ -218,6 +224,22 @@ private:
 	CSoundBaseDevice* m_pSound;
 	volatile bool m_bAudioDataNeeded;
 	volatile bool m_bPowerSaving;
+
+	// Audio stall watchdog. A DMA that stops consuming leaves a full queue, a
+	// silent device and no error anywhere in Circle, so the queue and the raw
+	// hardware state are the only witnesses and both are reported over FTP.
+	volatile bool m_bAudioRestartRequested;
+	volatile bool m_bAudioRestarting;
+	volatile unsigned m_nAudioNeedDataCalls;
+	volatile unsigned m_nAudioStalls;
+	volatile unsigned m_nAudioRecoveries;
+	unsigned m_nPcmCtl;
+	unsigned m_nPcmCs;
+	unsigned m_nPcmMode;
+	unsigned m_nPllDCtl;
+	unsigned m_nDmaActive;
+	unsigned m_nDmaError;
+	unsigned m_nAudioStallLogTime;
 
 	// Diagnostic snapshot served as mt32pi-status.txt over FTP. Counters are
 	// incremented once per audio chunk, never per sample.

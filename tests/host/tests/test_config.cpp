@@ -89,7 +89,6 @@ TEST(MisterProfileParses)
 	CHECK_EQ(CLogger::Get()->GetCount(LogWarning), nWarnings);
 
 	CHECK(Config.AudioOutputDevice == CConfig::TAudioOutputDevice::I2S);
-	CHECK(Config.AudioI2SShift8);
 	CHECK(Config.ControlMister);
 	CHECK_EQ(Config.SystemI2CBaudRate, 100000);
 	CHECK(Config.LCDType == CConfig::TLCDType::SSD1306I2C);

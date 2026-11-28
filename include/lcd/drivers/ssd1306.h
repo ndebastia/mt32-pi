@@ -100,6 +100,7 @@ protected:
 	 * contenu affiché — la méthode reste `const` comme ses surcharges. */
 	mutable unsigned m_nMisterFrameTick;
 	mutable bool     m_bMisterFramePending;
+	mutable bool     m_bMisterFrameSent;
 };
 
 class CSH1106 : public CSSD1306

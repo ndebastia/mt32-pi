@@ -161,7 +161,8 @@ CSSD1306::CSSD1306(CI2CMaster* pI2CMaster, u8 nAddress, u8 nWidth, u8 nHeight, T
 	  m_FrameBuffers{{0x40, {0}}, {0x40, {0}}},
           m_nCurrentFrameBuffer(0),
           m_nMisterFrameTick(0),
-          m_bMisterFramePending(false)
+          m_bMisterFramePending(false),
+          m_bMisterFrameSent(false)
 {
 }
 
@@ -279,7 +280,11 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 				return;
 
 			const unsigned nNow = CTimer::GetClockTicks();
-			if ((nNow - m_nMisterFrameTick) < Utility::MillisToTicks(MisterMirrorIntervalMillis))
+			/* The first frame after boot is never delayed: the core has nothing
+			 * to show until it has been sent, and a tick of 0 cannot be told
+			 * apart from "never sent". */
+			if (m_bMisterFrameSent &&
+			    (nNow - m_nMisterFrameTick) < Utility::MillisToTicks(MisterMirrorIntervalMillis))
 			{
 				m_bMisterFramePending = true;
 				return;
@@ -291,6 +296,7 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 		m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
 		m_nMisterFrameTick = CTimer::GetClockTicks();
 		m_bMisterFramePending = false;
+		m_bMisterFrameSent = true;
 		return;
 	}
 

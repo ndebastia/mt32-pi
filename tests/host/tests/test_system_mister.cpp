@@ -54,9 +54,6 @@ TEST(SystemMisterEndToEnd)
 	// the peak non-zero (and is not what this test is about).
 	Fixture.Config.FluidSynthDefaultReverbActive = false;
 	Fixture.Config.FluidSynthDefaultChorusActive = false;
-	// Deliberately left false: "mister = on" must enforce the left-justified
-	// layout the FPGA's 16-bit latch needs.
-	Fixture.Config.AudioI2SShift8 = false;
 
 	CMisterBusModel Bus;
 	SetI2CDeviceModel(&Bus);
@@ -100,8 +97,12 @@ TEST(SystemMisterEndToEnd)
 	}
 	CHECK(nMaxWord > 1000);
 
-	// The OLED mirror is fed whole frames and never read.
-	CHECK(WaitFor([&Bus] { return Bus.MirrorUpdates() > 0; }, 5000));
+	// The OLED mirror is fed whole frames and never read. The first frame after
+	// boot is sent immediately and can still be blank, so wait for real content.
+	CHECK(WaitFor([&Bus] {
+		const auto M = Bus.Mirror();
+		return std::any_of(M.begin(), M.end(), [](u8 nByte) { return nByte != 0; });
+	}, 5000));
 	CHECK(Bus.MirrorIsFullFrame());
 	CHECK(Bus.MirrorIs64Rows());
 	CHECK_EQ(Bus.ReadCount(CMisterBusModel::DisplayAddress), 0u);

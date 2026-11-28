@@ -29,6 +29,14 @@
 #include <circle/sound/pwmsoundbasedevice.h>
 #include <circle/synchronize.h>
 
+#if !defined(PIM32_HOST_TEST) && RASPPI <= 4
+// Raw clock-manager and DMA registers: the I2S bit clock is derived from PLLD,
+// which the firmware can park, and nothing in Circle re-arms it or reports it.
+#include <circle/bcm2835.h>
+#include <circle/dmacommon.h>
+#include <circle/memio.h>
+#endif
+
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -52,7 +60,52 @@ constexpr u32 MisterUpdatePeriodMillis             = 50;
 constexpr u32 LEDTimeoutMillis                     = 50;
 constexpr u32 ActiveSenseTimeoutMillis             = 330;
 
+// Audio stall watchdog. One chunk is 5.33 ms at 48 kHz, so a queue that stays
+// full for 250 ms means the DMA stopped consuming. Circle reports nothing in
+// that case: the queue and the hardware state are the only witnesses.
+constexpr u32 AudioStallTimeoutMillis              = 250;
+// A fault that persists would log once per timeout. One line per half minute
+// keeps the log readable while the counters still record every attempt.
+constexpr u32 AudioStallLogIntervalMillis          = 30000;
+
+// CM_xxxCTL / A2W_PLLx_CTL bit fields, "BCM2835 ARM Peripherals" section 6.3.
+// Kept outside the guard below so the stall report compiles on every target.
+constexpr u32 CMCTL_PASSWORD  = 0x5A000000;      // bits [31:24] of every CM write
+constexpr u32 CMCTL_ENAB      = 1u << 4;         // clock generator enable
+constexpr u32 CMCTL_BUSY      = 1u << 7;         // clock generator busy
+constexpr u32 PLLCTL_PWRDN    = 1u << 22;        // 1 = PLL powered down
+constexpr u32 PLLCTL_LOCK     = 1u << 23;        // 1 = PLL locked
+constexpr u32 PCM_CS_TXCLR    = 1u << 3;         // transmit FIFO clear (self-clearing)
+
+#if !defined(PIM32_HOST_TEST) && RASPPI <= 4
+// BCM2835/2711 A2W clock manager. Circle has no macro for the PCM clock or PLLD.
+constexpr u32 ARM_CM_PLLDCTL  = ARM_CM_BASE + 0x50;
+constexpr u32 ARM_CM_PCMCTL   = ARM_CM_BASE + 0x98;
+#endif
+
 constexpr float Sample24BitMax = (1 << 23) - 1;   // largest signed 24-bit value
+
+// Convert a rendered sample to the word an I2S slot carries. I2S is left-justified
+// by definition: the sample's MSB is the first bit after the slot edge, so a
+// 24-bit sample occupies the TOP of a 32-bit slot (<< 8). A right-justified
+// 24-in-32 word sends eight leading zero bits and reaches any receiver that keeps
+// the head of the slot about 48 dB down — which is exactly what the MiSTer core
+// does (`i2s_proc` keeps the first 16 bits of the slot). The clamp is required
+// because the shifted scale reaches 2^31 at full scale and a dense mix exceeds it.
+static inline s32 ToSample(float f, bool bI2S)
+{
+	if (bI2S)
+	{
+		if (f > 1.0f)
+			f = 1.0f;
+		else if (f < -1.0f)
+			f = -1.0f;
+
+		return static_cast<s32>(f * (Sample24BitMax * 256.0f));
+	}
+
+	return static_cast<s32>(f * Sample24BitMax);
+}
 
 enum class TCustomSysExCommand : u8
 {
@@ -129,6 +182,18 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_pSound(nullptr),
 	  m_bAudioDataNeeded(false),
 	  m_bPowerSaving(false),
+	  m_bAudioRestartRequested(false),
+	  m_bAudioRestarting(false),
+	  m_nAudioNeedDataCalls(0),
+	  m_nAudioStalls(0),
+	  m_nAudioRecoveries(0),
+	  m_nPcmCtl(0),
+	  m_nPcmCs(0),
+	  m_nPcmMode(0),
+	  m_nPllDCtl(0),
+	  m_nDmaActive(0),
+	  m_nDmaError(0),
+	  m_nAudioStallLogTime(0),
 	  m_nStatusUpdateTime(0),
 	  m_nPowerUpdateTime(0),
 	  m_nAudioRenderCount(0),
@@ -729,6 +794,11 @@ void CMT32Pi::MainTask()
 			m_nLastWatchdogTime = nTicks;
 		}
 
+		// Repair a stalled audio DMA. The audio core only raises the request; the
+		// clock is re-armed here, on the core that owns the device lifecycle.
+		if (m_bAudioRestartRequested && !m_bAudioRestarting)
+			CheckAudioStall();
+
 		// Update power management
 		if (m_pCurrentSynth->IsActive())
 			Awaken();
@@ -773,6 +843,14 @@ void CMT32Pi::MainTask()
 						   nQueuePercent, nRenderCalls - m_nLastAudioRenderCount,
 						   nSleepCalls - m_nLastAudioSleepCount, m_nAudioDropped,
 						   m_nMIDIMessages, nPeak);
+
+			// The raw I2S/DMA state is the only witness of a stopped bit clock;
+			// read it on this tick so a healthy baseline is captured too.
+			ReadI2SHardwareState();
+			SystemStatus()->SetAudioFaults(m_nAudioNeedDataCalls, m_nAudioStalls,
+							   m_nAudioRecoveries, m_nPcmCtl, m_nPcmCs,
+							   m_nPcmMode, m_nPllDCtl, m_nDmaActive,
+							   m_nDmaError);
 
 			m_nLastAudioRenderCount = nRenderCalls;
 			m_nLastAudioSleepCount = nSleepCalls;
@@ -937,6 +1015,110 @@ void CMT32Pi::UITask()
 
 // Scaling to 24 bits and then shifting left by 8 would overflow a signed 32-bit
 // word above full scale, so clamp first when the left-justified layout is on.
+// The I2S bit clock is derived from PLLD, which the VideoCore firmware parks as
+// soon as it decides that no HDMI display is attached. CM_PCMCTL keeps selecting
+// PLLD, so nothing looks wrong from the ARM side, but BCLK stops, the PCM FIFO
+// never drains and the DMA stays blocked on a full queue with no error anywhere.
+// Circle starts the clock once and never re-arms it, so read what the registers
+// actually hold and re-arm the clock from that measurement.
+void CMT32Pi::ReadI2SHardwareState()
+{
+#if !defined(PIM32_HOST_TEST) && RASPPI <= 4
+	m_nPcmCtl = read32(ARM_CM_PCMCTL);
+	m_nPllDCtl = read32(ARM_CM_PLLDCTL);
+	m_nPcmCs = read32(ARM_PCM_CS_A);
+	m_nPcmMode = read32(ARM_PCM_MODE_A);
+
+	unsigned nActive = 0;
+	unsigned nError = 0;
+	for (unsigned nChannel = 0; nChannel <= 15; ++nChannel)
+	{
+		const u32 nCS = read32(ARM_DMACHAN_CS(nChannel));
+		if (nCS & CS_ACTIVE)
+			nActive |= 1u << nChannel;
+		if (nCS & CS_ERROR)
+			nError |= 1u << nChannel;
+	}
+
+	m_nDmaActive = nActive;
+	m_nDmaError = nError;
+#endif
+}
+
+void CMT32Pi::KickI2SClock()
+{
+#if !defined(PIM32_HOST_TEST) && RASPPI <= 4
+	// PLLD first: a powered-down PLL makes every divider fed from it produce
+	// nothing, whatever the clock generator says.
+	const u32 nPllDCtl = read32(ARM_CM_PLLDCTL);
+	if (nPllDCtl & PLLCTL_PWRDN)
+	{
+		write32(ARM_CM_PLLDCTL, (nPllDCtl & ~PLLCTL_PWRDN) | CMCTL_PASSWORD);
+		for (unsigned i = 0; i < 1000; ++i)
+		{
+			if (read32(ARM_CM_PLLDCTL) & PLLCTL_LOCK)
+				break;
+			CTimer::Get()->usDelay(1);
+		}
+	}
+
+	// Then the PCM clock generator: cycle ENAB so the divider restarts from the
+	// running PLL and BCLK comes back.
+	const u32 nPcmCtl = read32(ARM_CM_PCMCTL);
+	write32(ARM_CM_PCMCTL, (nPcmCtl & ~CMCTL_ENAB) | CMCTL_PASSWORD);
+	for (unsigned i = 0; i < 1000; ++i)
+	{
+		if (!(read32(ARM_CM_PCMCTL) & CMCTL_BUSY))
+			break;
+		CTimer::Get()->usDelay(1);
+	}
+	write32(ARM_CM_PCMCTL, (nPcmCtl | CMCTL_ENAB) | CMCTL_PASSWORD);
+
+	// Empty the transmit FIFO so the chunk the DMA is blocked on completes and
+	// its completion interrupt carries the pipeline forward again.
+	write32(ARM_PCM_CS_A, read32(ARM_PCM_CS_A) | PCM_CS_TXCLR);
+#endif
+}
+
+void CMT32Pi::CheckAudioStall()
+{
+	m_bAudioRestarting = true;
+	DataMemBarrier();
+
+	ReadI2SHardwareState();
+
+	const bool bPllDParked = (m_nPllDCtl & PLLCTL_PWRDN) != 0;
+	const bool bClockDisabled = (m_nPcmCtl & CMCTL_ENAB) == 0;
+
+	++m_nAudioStalls;
+
+	// Bounded logging: the counters record every stall, the log at most one line
+	// per interval while the fault persists.
+	const unsigned nNow = m_pTimer->GetTicks();
+	if (m_nAudioStallLogTime == 0 ||
+	    (nNow - m_nAudioStallLogTime) >= MSEC2HZ(AudioStallLogIntervalMillis))
+	{
+		m_nAudioStallLogTime = nNow;
+		LOGERR("Audio DMA stalled (queue full %u ms): plld_parked=%u clock_disabled=%u "
+		       "pcm_ctl=%08x plld_ctl=%08x pcm_cs=%08x pcm_mode=%08x dma_active=%04x",
+		       static_cast<unsigned>(AudioStallTimeoutMillis), bPllDParked ? 1u : 0u,
+		       bClockDisabled ? 1u : 0u, m_nPcmCtl, m_nPllDCtl, m_nPcmCs, m_nPcmMode,
+		       m_nDmaActive);
+		LCDLog(TLCDLogType::Warning, "Audio DMA stall");
+	}
+
+	KickI2SClock();
+
+	// No device reconstruction: Circle's DMA channel is blocked, not failed, so
+	// its state machine is still Running and destroying the device asserts.
+	// Re-arming the clock is what lets the pending chunk complete.
+	ReadI2SHardwareState();
+
+	m_bAudioRestartRequested = false;
+	DataMemBarrier();
+	m_bAudioRestarting = false;
+}
+
 void CMT32Pi::AudioTask()
 {
 	LOGNOTE("Audio task on Core 2 starting up");
@@ -961,31 +1143,80 @@ void CMT32Pi::AudioTask()
 	EnableTimerEventStream(TimerEventStreamBitForPeriod(4));
 #endif
 
+	// Set once the queue has stayed full long enough to mean the DMA stopped
+	// consuming; cleared by the next successful render.
+	bool bStallArmed = false;
+	unsigned nStallStart = 0;
+	bool bStallReported = false;
+
 	while (m_bRunning)
 	{
 		if (m_bPowerSaving)
 		{
+			bStallArmed = false;
 			++m_nAudioSleepCount;
 			m_bAudioDataNeeded = false;
 			DataMemBarrier();
+			WaitForEvent();
+			continue;
+		}
+
+		// The main task re-arms the clock while this flag is set, so the device
+		// must not be touched from here.
+		if (m_bAudioRestarting)
+		{
+			++m_nAudioSleepCount;
 			WaitForEvent();
 			continue;
 		}
 
 		const size_t nFrames = nQueueSizeFrames - m_pSound->GetQueueFramesAvail();
 
-#if defined(WFE_SLEEP) && AARCH == 64
-		// Queue full: sleep until the DMA callback or the next timer event
-		// instead of spinning.
+		// Queue full: the DMA has to consume a chunk before there is room. If that
+		// stops happening the device goes silent and Circle reports nothing, so
+		// watch the wait and ask the main task to re-arm the I2S clock.
 		if (nFrames == 0)
 		{
 			++m_nAudioSleepCount;
 			m_bAudioDataNeeded = false;
 			DataMemBarrier();
+
+			const unsigned nNow = CTimer::GetClockTicks();
+			if (!bStallArmed)
+			{
+				bStallArmed = true;
+				nStallStart = nNow;
+			}
+			else if ((nNow - nStallStart) >= Utility::MillisToTicks(AudioStallTimeoutMillis))
+			{
+				bStallArmed = false;
+				// One re-arm per stall episode: the flag is only cleared by a
+				// successful render, so a persisting fault cannot log or kick
+				// on every timeout.
+				if (!bStallReported && !m_bAudioRestartRequested)
+				{
+					DataMemBarrier();
+					m_bAudioRestartRequested = true;
+					bStallReported = true;
+					DataMemBarrier();
+				}
+			}
+
+#if defined(WFE_SLEEP) && AARCH == 64
+			// Sleep until the DMA callback or the next timer event.
 			WaitForEvent();
+#endif
 			continue;
 		}
-#endif
+
+		bStallArmed = false;
+
+		if (bStallReported)
+		{
+			// The queue drained again, so the re-armed clock is running.
+			bStallReported = false;
+			++m_nAudioRecoveries;
+		}
 
 		const size_t nWriteBytes = nFrames * nBytesPerFrame;
 
@@ -1006,8 +1237,8 @@ void CMT32Pi::AudioTask()
 			{
 				s32* const pLeftSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
 				s32* const pRightSample = reinterpret_cast<s32*>(IntBuffer + (i + 1) * nBytesPerSample);
-				*pLeftSample = FloatBuffer[i + 1] * Sample24BitMax;
-				*pRightSample = FloatBuffer[i] * Sample24BitMax;
+*pLeftSample = ToSample(FloatBuffer[i + 1], bI2S);
+							*pRightSample = ToSample(FloatBuffer[i], bI2S);
 
 				const float fLeft = std::fabs(FloatBuffer[i + 1]);
 				const float fRight = std::fabs(FloatBuffer[i]);
@@ -1023,7 +1254,7 @@ void CMT32Pi::AudioTask()
 			for (size_t i = 0; i < nFrames * nChannels; ++i)
 			{
 				s32* const pSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
-				*pSample = FloatBuffer[i] * Sample24BitMax;
+				*pSample = ToSample(FloatBuffer[i], bI2S);
 
 				const float fSample = std::fabs(FloatBuffer[i]);
 				if (fSample > fPeak)
@@ -1802,6 +2033,7 @@ void CMT32Pi::SoundNeedDataHandler(void* pParam)
 		return;
 
 	pThis->m_bAudioDataNeeded = true;
+	++pThis->m_nAudioNeedDataCalls;
 	DataMemBarrier();
 	SendEvent();
 }
