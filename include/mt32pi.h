@@ -174,6 +174,23 @@ private:
 	CUDPMIDIReceiver* m_pUDPMIDIReceiver;
 	CFTPDaemon* m_pFTPDaemon;
 
+	// Network supervision. The Wi-Fi link drops and comes back on its own, so the
+	// only way to tell a radio problem from a DHCP or service problem is to count
+	// the transitions and the time spent down. Nothing is torn down on a drop:
+	// Circle's sockets are not bound to an address and a task blocked in Accept()
+	// cannot be cancelled, so deleting a listener from here would be a
+	// use-after-free. The counters say which layer failed instead.
+	bool m_bNetworkLinkUp;
+	bool m_bNetworkDeviceLink;
+	bool m_bNetworkWlanConnected;
+	bool m_bNetworkDhcpBound;
+	unsigned m_nNetworkDrops;
+	unsigned m_nNetworkRecoveries;
+	unsigned m_nNetworkDownSeconds;
+	unsigned m_nNetworkLastTick;
+	unsigned m_nNetworkDownSince;
+	unsigned m_nNetworkLastNotice;
+
 	CBcmRandomNumberGenerator m_Random;
 
 	CLCD* m_pLCD;

@@ -38,8 +38,11 @@ public:
 	// 1/HZ ticks since start
 	unsigned GetTicks() const;
 
-	static unsigned GetClockTicks();
-	static u64 GetClockTicks64();
+        // Seconds since start, as on the target
+	unsigned GetUptime() const;
+
+        static unsigned GetClockTicks();
+        static u64 GetClockTicks64();
 
 	void MsDelay(unsigned nMilliSeconds);
 	void usDelay(unsigned nMicroSeconds);

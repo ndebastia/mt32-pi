@@ -49,9 +49,14 @@ unsigned CTimer::GetTicks() const
 	return static_cast<unsigned>(MicrosSinceStart() / (1000000 / HZ));
 }
 
+unsigned CTimer::GetUptime() const
+{
+	return static_cast<unsigned>(MicrosSinceStart() / 1000000);
+}
+
 unsigned CTimer::GetClockTicks()
 {
-	return GetClockTicksStatic();
+        return GetClockTicksStatic();
 }
 
 unsigned CTimer::GetClockTicksStatic()

@@ -51,6 +51,15 @@ public:
 	void SetPower(bool bPresent, unsigned nBusMillivolts, int nCurrentMilliamps,
 		      int nPowerMilliwatts);
 
+        // Network supervision. A headless Pi that "loses the link" can be a lost
+        // association, a lost WPA handshake, a lost DHCP lease, or a reboot, and
+        // those have nothing in common but the symptom. These fields name the
+        // failing layer and give the uptime that separates a drop from a reboot.
+        void SetNetwork(bool bReady, const char* pIPAddress, bool bDeviceLink,
+                        bool bWlanConnected, bool bDhcpBound, unsigned nDrops,
+                        unsigned nRecoveries, unsigned nDownSeconds,
+                        unsigned nDownNowSeconds, unsigned nUptimeSeconds);
+
 	// Audio path health: DMA callback count, stalls and recoveries, plus the raw
 	// PCM/PLLD/DMA registers. A silent I2S device with a full queue has no other
 	// witness, and these say whether the bit clock is still being generated.
@@ -124,6 +133,18 @@ private:
 	unsigned m_nDmaActive GUARDED_BY(m_Lock);
 	unsigned m_nDmaError GUARDED_BY(m_Lock);
 	unsigned m_nGpioSel1 GUARDED_BY(m_Lock);
+
+        // Network supervision snapshot. See SetNetwork().
+        bool m_bNetReady GUARDED_BY(m_Lock);
+        char m_NetIPAddress[24] GUARDED_BY(m_Lock);
+        bool m_bNetDeviceLink GUARDED_BY(m_Lock);
+        bool m_bNetWlanConnected GUARDED_BY(m_Lock);
+        bool m_bNetDhcpBound GUARDED_BY(m_Lock);
+        unsigned m_nNetDrops GUARDED_BY(m_Lock);
+        unsigned m_nNetRecoveries GUARDED_BY(m_Lock);
+        unsigned m_nNetDownSeconds GUARDED_BY(m_Lock);
+        unsigned m_nNetDownNowSeconds GUARDED_BY(m_Lock);
+        unsigned m_nUptimeSeconds GUARDED_BY(m_Lock);
 };
 
 CSystemStatus* SystemStatus();

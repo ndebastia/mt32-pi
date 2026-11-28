@@ -62,7 +62,17 @@ CSystemStatus::CSystemStatus()
 	  m_bPowerPresent(false),
 	  m_nBusMillivolts(0),
 	  m_nCurrentMilliamps(0),
-	  m_nPowerMilliwatts(0)
+       m_nPowerMilliwatts(0),
+       m_bNetReady(false),
+       m_NetIPAddress{'\0'},
+       m_bNetDeviceLink(false),
+       m_bNetWlanConnected(false),
+       m_bNetDhcpBound(false),
+       m_nNetDrops(0),
+       m_nNetRecoveries(0),
+       m_nNetDownSeconds(0),
+       m_nNetDownNowSeconds(0),
+       m_nUptimeSeconds(0)
 {
 }
 
@@ -197,6 +207,34 @@ void CSystemStatus::SetI2CProbe(int nResultLCD, int nResultMister)
 	m_Lock.Release();
 }
 
+void CSystemStatus::SetNetwork(bool bReady, const char* pIPAddress, bool bDeviceLink,
+			       bool bWlanConnected, bool bDhcpBound, unsigned nDrops,
+			       unsigned nRecoveries, unsigned nDownSeconds,
+			       unsigned nDownNowSeconds, unsigned nUptimeSeconds)
+{
+	m_Lock.Acquire();
+
+	m_bNetReady = bReady;
+	if (pIPAddress)
+	{
+		strncpy(m_NetIPAddress, pIPAddress, sizeof(m_NetIPAddress) - 1);
+		m_NetIPAddress[sizeof(m_NetIPAddress) - 1] = '\0';
+	}
+	else
+		m_NetIPAddress[0] = '\0';
+
+	m_bNetDeviceLink = bDeviceLink;
+	m_bNetWlanConnected = bWlanConnected;
+	m_bNetDhcpBound = bDhcpBound;
+	m_nNetDrops = nDrops;
+	m_nNetRecoveries = nRecoveries;
+	m_nNetDownSeconds = nDownSeconds;
+	m_nNetDownNowSeconds = nDownNowSeconds;
+	m_nUptimeSeconds = nUptimeSeconds;
+
+	m_Lock.Release();
+}
+
 size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 {
 	if (!pBuffer || nSize == 0)
@@ -207,6 +245,7 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 	const int nLength = snprintf(pBuffer, nSize,
 		"mt32-pi status\n"
 		"version=%s\n"
+		"uptime_s=%u\n"
 		"output=%s\n"
 		"lcd=%s\n"
 		"mister_enabled=%s\n"
@@ -250,8 +289,18 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"ina219=%s\n"
 		"bus_mv=%u\n"
 		"current_ma=%d\n"
-		"power_mw=%d\n",
+		"power_mw=%d\n"
+		"net_ready=%s\n"
+		"net_ip=%s\n"
+		"net_device_link=%s\n"
+		"net_wlan_connected=%s\n"
+		"net_dhcp_bound=%s\n"
+		"net_drops=%u\n"
+		"net_recoveries=%u\n"
+		"net_down_s=%u\n"
+		"net_down_now_s=%u\n",
 		m_Version,
+		m_nUptimeSeconds,
 		m_OutputDevice,
 		m_LCDType,
 		m_bMisterEnabled ? "on" : "off",
@@ -297,7 +346,16 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_bPowerPresent ? "present" : "absent",
 		m_nBusMillivolts,
 		m_nCurrentMilliamps,
-		m_nPowerMilliwatts);
+                m_nPowerMilliwatts,
+                m_bNetReady ? "yes" : "no",
+                m_NetIPAddress[0] != '\0' ? m_NetIPAddress : "0.0.0.0",
+                m_bNetDeviceLink ? "yes" : "no",
+                m_bNetWlanConnected ? "yes" : "no",
+                m_bNetDhcpBound ? "yes" : "no",
+                m_nNetDrops,
+                m_nNetRecoveries,
+                m_nNetDownSeconds,
+                m_nNetDownNowSeconds);
 
 	m_Lock.Release();
 

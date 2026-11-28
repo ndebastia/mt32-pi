@@ -241,6 +241,42 @@ about 48 dB down — it keeps the first 16 bits of the slot — and that had to 
 The packing now lives in the code, for I2S only: `f * (2^23 - 1) * 256`, clamped to full scale, which is the
 left-justified layout I2S defines and the layout `test_system_mister` gates.
 
+## Network supervision (measured 2026-11-28)
+
+"The Pi lost the link again" covered four different failures that look identical
+from a remote `ping`, so `UpdateNetwork()` now samples three independent
+witnesses every main-loop pass and publishes all of them:
+
+| Field | Source | Meaning when `no` |
+|---|---|---|
+| `net_device_link` | `CNetDevice::IsLinkUp()` | the radio association is gone (CYW43455) |
+| `net_wlan_connected` | `wpa_supplicant_is_connected()` | associated but the WPA handshake is not up |
+| `net_dhcp_bound` | `CNetSubSystem::IsRunning()` | no lease, i.e. no usable address |
+
+plus `net_ready` (all three), `net_ip`, `net_drops`, `net_recoveries`,
+`net_down_s` (accumulated), `net_down_now_s` (current outage) and `uptime_s`.
+The uptime is the discriminator between a dropped link and a Pi that actually
+rebooted (watchdog, brown-out): a link drop leaves `uptime_s` climbing.
+
+Nothing is torn down when the link drops. Circle sockets are bound to a port,
+not to an address, so they listen again as soon as a lease returns, and none of
+the services can be cancelled safely: a task blocked in `CSocket::Accept()`
+waits on a synchronisation event that `Close()` never sets, so deleting a
+listener from the supervisor would leave that task holding a freed object. The
+supervisor therefore measures instead of restarting.
+
+**FTP availability bug (same date).** `CFTPDaemon` allowed a single worker
+(`MaxConnections = 1`) and answered `421 Maximum number of connections
+reached` to every further connection. A worker that has accepted a PASV/EPSV
+data connection waits in `CSocket::Accept()` with **no timeout**
+(`CTCPConnection::Accept()` does `m_Event.Clear(); m_Event.Wait();` in
+`TCPStateListen`), so a client that requested the data port and then vanished —
+an interrupted upload, a killed `curl`, a lost Wi-Fi packet — left its worker
+blocked for good and wedged the whole service until reboot. Observed twice from
+the deploy script, which then reported `curl: (7) Failed to connect ... port 21`.
+The slot count is now 4, so a stuck transfer can no longer deny service, while
+healthy workers still release their slot within `SocketTimeout` (20 s).
+
 ## Web GUI
 
 **Not included in this iteration.** The existing forks with a web UI (`rtzor`,

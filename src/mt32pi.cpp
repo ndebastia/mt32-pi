@@ -68,6 +68,10 @@ constexpr u32 AudioStallTimeoutMillis              = 250;
 // keeps the log readable while the counters still record every attempt.
 constexpr u32 AudioStallLogIntervalMillis          = 30000;
 
+// Network drops are counted on every transition, but a flapping Wi-Fi link must
+// not fill the LCD with disconnection notices: at most one every five minutes.
+constexpr u32 NetworkNoticeInterval                = 300;
+
 // CM_xxxCTL / A2W_PLLx_CTL bit fields, "BCM2835 ARM Peripherals" section 6.3.
 // Kept outside the guard below so the stall report compiles on every target.
 constexpr u32 CMCTL_PASSWORD  = 0x5A000000;      // bits [31:24] of every CM write
@@ -144,6 +148,16 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_pAppleMIDIParticipant(nullptr),
 	  m_pUDPMIDIReceiver(nullptr),
 	  m_pFTPDaemon(nullptr),
+	  m_bNetworkLinkUp(false),
+	  m_bNetworkDeviceLink(false),
+	  m_bNetworkWlanConnected(false),
+	  m_bNetworkDhcpBound(false),
+	  m_nNetworkDrops(0),
+	  m_nNetworkRecoveries(0),
+	  m_nNetworkDownSeconds(0),
+	  m_nNetworkLastTick(0),
+	  m_nNetworkDownSince(0),
+	  m_nNetworkLastNotice(0),
 
 	  m_pLCD(nullptr),
 	  m_nLCDUpdateTime(0),
@@ -853,6 +867,25 @@ void CMT32Pi::MainTask()
 							   m_nPcmMode, m_nPllDCtl, m_nDmaActive,
 							   m_nDmaError, m_nGpioSel1);
 
+			// Network snapshot. The address is only meaningful once DHCP has a
+			// lease, so it is read here rather than cached in UpdateNetwork(),
+			// which runs at spin rate.
+			{
+				CString NetIPString;
+				if (m_pNet && m_bNetworkDhcpBound)
+					m_pNet->GetConfig()->GetIPAddress()->Format(&NetIPString);
+
+				const unsigned nDownNow = m_nNetworkDownSince != 0
+							  ? (nTicks - m_nNetworkDownSince) : 0;
+
+				SystemStatus()->SetNetwork(m_bNetworkLinkUp,
+							   static_cast<const char*>(NetIPString),
+							   m_bNetworkDeviceLink, m_bNetworkWlanConnected,
+							   m_bNetworkDhcpBound, m_nNetworkDrops,
+							   m_nNetworkRecoveries, m_nNetworkDownSeconds,
+							   nDownNow, CTimer::Get()->GetUptime());
+			}
+
 			m_nLastAudioRenderCount = nRenderCalls;
 			m_nLastAudioSleepCount = nSleepCalls;
 			m_nStatusUpdateTime = nTicks;
@@ -1555,11 +1588,60 @@ void CMT32Pi::UpdateNetwork()
 	if (!m_pNet)
 		return;
 
-	bool bNetIsRunning = m_pNet->IsRunning();
-	if (m_pConfig->NetworkMode == CConfig::TNetworkMode::Ethernet)
-		bNetIsRunning &= m_pNetDevice->IsLinkUp();
-	else if (m_pConfig->NetworkMode == CConfig::TNetworkMode::WiFi)
-		bNetIsRunning &= m_WPASupplicant.IsConnected();
+	// Three independent witnesses, because the recovery differs for each. The
+	// device link is the radio association, the supplicant flag is the WPA
+	// handshake, and IsRunning() only reports true once DHCP has a lease, so it
+	// is the address layer. Publishing all three separately is what turns "the
+	// Pi lost the network again" into a specific layer.
+	m_bNetworkDhcpBound = m_pNet->IsRunning();
+
+	m_bNetworkDeviceLink = true;
+	m_bNetworkWlanConnected = true;
+	if (m_pNetDevice)
+	{
+		if (m_pConfig->NetworkMode == CConfig::TNetworkMode::Ethernet)
+			m_bNetworkDeviceLink = m_pNetDevice->IsLinkUp();
+		else if (m_pConfig->NetworkMode == CConfig::TNetworkMode::WiFi)
+		{
+			m_bNetworkDeviceLink = m_pNetDevice->IsLinkUp();
+			m_bNetworkWlanConnected = m_WPASupplicant.IsConnected();
+		}
+	}
+
+	const bool bNetIsRunning = m_bNetworkDhcpBound && m_bNetworkDeviceLink
+				   && m_bNetworkWlanConnected;
+
+	// Account for the time spent down. The main loop runs at spin rate, so the
+	// difference of the second counter is added every pass while the link is
+	// down; the wrap-around of the subtraction is harmless.
+	const unsigned nNowTicks = CTimer::Get()->GetTicks();
+	if (!bNetIsRunning && m_nNetworkLastTick != 0)
+		m_nNetworkDownSeconds += nNowTicks - m_nNetworkLastTick;
+	m_nNetworkLastTick = nNowTicks;
+
+	if (bNetIsRunning && !m_bNetworkLinkUp)
+	{
+		if (m_nNetworkDownSince != 0)
+		{
+			LOGNOTE("Network recovered after %u s",
+				nNowTicks - m_nNetworkDownSince);
+			m_nNetworkDownSince = 0;
+			++m_nNetworkRecoveries;
+		}
+	}
+	else if (!bNetIsRunning && m_bNetworkLinkUp)
+	{
+		// One log line per drop, naming the layer that failed first: a lost
+		// association and a lost lease look identical from the outside.
+		LOGNOTE("Network lost (device_link=%d wlan=%d dhcp=%d)",
+			m_bNetworkDeviceLink ? 1 : 0,
+			m_bNetworkWlanConnected ? 1 : 0,
+			m_bNetworkDhcpBound ? 1 : 0);
+		m_nNetworkDownSince = nNowTicks != 0 ? nNowTicks : 1;
+		++m_nNetworkDrops;
+	}
+
+	m_bNetworkLinkUp = bNetIsRunning;
 
 	if (!m_bNetworkReady && bNetIsRunning)
 	{
@@ -1614,8 +1696,22 @@ void CMT32Pi::UpdateNetwork()
 	{
 		m_bNetworkReady = false;
 		LOGNOTE("Network disconnected.");
-		LCDLog(TLCDLogType::Notice, "%s disconnected!", GetNetworkDeviceShortName());
 
+		// The services stay alive across the outage on purpose. Circle sockets
+		// are not bound to an address (only to a port), so they can listen again
+		// as soon as DHCP hands out a lease, and none of them can be cancelled:
+		// a task blocked in CSocket::Accept() waits on a synchronisation event
+		// that Close() does not set, so deleting a listener here would leave that
+		// task holding a freed object. Recovery is therefore "wait for the link",
+		// which the counters above make visible.
+		//
+		// The LCD notice is rate limited: a flapping link would otherwise fill the
+		// display with nothing but disconnection lines.
+		if (m_nNetworkDrops == 1 || (nNowTicks - m_nNetworkLastNotice) >= NetworkNoticeInterval)
+		{
+			LCDLog(TLCDLogType::Notice, "%s disconnected!", GetNetworkDeviceShortName());
+			m_nNetworkLastNotice = nNowTicks;
+		}
 	}
 }
 

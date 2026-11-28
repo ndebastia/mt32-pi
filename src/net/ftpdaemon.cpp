@@ -32,7 +32,19 @@
 LOGMODULE("ftpd");
 
 constexpr u16 ListenPort = 21;
-constexpr u8 MaxConnections = 1;
+
+// Four slots, not one. A worker that has accepted a passive-mode (PASV/EPSV)
+// connection waits in CSocket::Accept() on a synchronisation event with no
+// timeout, so a client that asks for the data port and then disappears (an
+// interrupted upload, a killed curl, a dropped Wi-Fi packet) leaves its worker
+// blocked for good. With a single slot that worker wedges the whole service:
+// every later connection is answered "421 Maximum number of connections
+// reached" until the Pi is rebooted, while the listener keeps running. Nothing
+// in the worker can be cancelled from here - Close() does not wake the
+// waiter - so the only safe containment is to keep enough slots that a stuck
+// transfer cannot deny service. Healthy workers release their slot within
+// SocketTimeout (20 s).
+constexpr u8 MaxConnections = 4;
 
 CFTPDaemon::CFTPDaemon(const char* pUser, const char* pPassword)
 	: CTask(TASK_STACK_SIZE, true),
