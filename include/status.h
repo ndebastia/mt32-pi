@@ -56,7 +56,8 @@ public:
 	// witness, and these say whether the bit clock is still being generated.
 	void SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls, unsigned nRecoveries,
 			    unsigned nPcmCtl, unsigned nPcmCs, unsigned nPcmMode,
-			    unsigned nPllDCtl, unsigned nDmaActive, unsigned nDmaError);
+			    unsigned nPllDCtl, unsigned nDmaActive, unsigned nDmaError,
+			    unsigned nGpioSel1);
 
 	size_t Format(char* pBuffer, size_t nSize);
 
@@ -122,6 +123,7 @@ private:
 	unsigned m_nPllDCtl GUARDED_BY(m_Lock);
 	unsigned m_nDmaActive GUARDED_BY(m_Lock);
 	unsigned m_nDmaError GUARDED_BY(m_Lock);
+	unsigned m_nGpioSel1 GUARDED_BY(m_Lock);
 };
 
 CSystemStatus* SystemStatus();

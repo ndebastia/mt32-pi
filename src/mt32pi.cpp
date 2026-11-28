@@ -193,6 +193,7 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_nPllDCtl(0),
 	  m_nDmaActive(0),
 	  m_nDmaError(0),
+	  m_nGpioSel1(0),
 	  m_nAudioStallLogTime(0),
 	  m_nStatusUpdateTime(0),
 	  m_nPowerUpdateTime(0),
@@ -850,7 +851,7 @@ void CMT32Pi::MainTask()
 			SystemStatus()->SetAudioFaults(m_nAudioNeedDataCalls, m_nAudioStalls,
 							   m_nAudioRecoveries, m_nPcmCtl, m_nPcmCs,
 							   m_nPcmMode, m_nPllDCtl, m_nDmaActive,
-							   m_nDmaError);
+							   m_nDmaError, m_nGpioSel1);
 
 			m_nLastAudioRenderCount = nRenderCalls;
 			m_nLastAudioSleepCount = nSleepCalls;
@@ -1028,6 +1029,10 @@ void CMT32Pi::ReadI2SHardwareState()
 	m_nPllDCtl = read32(ARM_CM_PLLDCTL);
 	m_nPcmCs = read32(ARM_PCM_CS_A);
 	m_nPcmMode = read32(ARM_PCM_MODE_A);
+	/* GPFSEL1 : fonctions des GPIO 10 a 19 sur 3 bits chacun.  GPIO 18 (BCLK)
+	 * doit valoir 4 (ALT0) et GPIO 19 (WS) aussi ; toute autre valeur explique
+	 * a elle seule un Pi muet sur le fil, sans accuser le cable. */
+	m_nGpioSel1 = read32(ARM_GPIO_GPFSEL1);
 
 	unsigned nActive = 0;
 	unsigned nError = 0;
