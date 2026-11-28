@@ -190,6 +190,10 @@ private:
 	unsigned m_nNetworkLastTick;
 	unsigned m_nNetworkDownSince;
 	unsigned m_nNetworkLastNotice;
+	// Downtime is only accumulated once the link has been up at least once: the
+	// WLAN firmware load happens before the first sample, and charging that to
+	// the outage counter reported 5.7 s of "down" on a Pi that had just booted.
+	bool m_bNetworkSeenUp;
 
 	CBcmRandomNumberGenerator m_Random;
 

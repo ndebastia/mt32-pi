@@ -158,6 +158,7 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_nNetworkLastTick(0),
 	  m_nNetworkDownSince(0),
 	  m_nNetworkLastNotice(0),
+	  m_bNetworkSeenUp(false),
 
 	  m_pLCD(nullptr),
 	  m_nLCDUpdateTime(0),
@@ -1613,11 +1614,14 @@ void CMT32Pi::UpdateNetwork()
 
 	// Account for the time spent down. The main loop runs at spin rate, so the
 	// difference of the second counter is added every pass while the link is
-	// down; the wrap-around of the subtraction is harmless.
+	// down; the wrap-around of the subtraction is harmless. Boot time does not
+	// count: the first sample may already be several seconds after reset.
 	const unsigned nNowTicks = CTimer::Get()->GetTicks();
-	if (!bNetIsRunning && m_nNetworkLastTick != 0)
+	if (!bNetIsRunning && m_bNetworkSeenUp)
 		m_nNetworkDownSeconds += nNowTicks - m_nNetworkLastTick;
 	m_nNetworkLastTick = nNowTicks;
+	if (bNetIsRunning)
+		m_bNetworkSeenUp = true;
 
 	if (bNetIsRunning && !m_bNetworkLinkUp)
 	{
