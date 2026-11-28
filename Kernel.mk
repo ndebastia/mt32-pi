@@ -103,4 +103,18 @@ else
 VERSION := $(VERSION)-nowfe
 endif
 DEFINE		+=	-D MT32_PI_VERSION=\"$(VERSION)\"
+
+# The version reaches the compiler as a command-line macro, which make
+# cannot track: committing changes VERSION without touching any source, so
+# nothing was recompiled and the deployed kernel kept announcing the
+# previous id (measured 2026-11-28: a tree at d3a453b still reported
+# "g2ae9ccc-dirty"). A stamp file is a dependency make can see, so every
+# object is rebuilt when - and only when - the string actually changes.
+VERSIONSTAMP	:=	.version.stamp
+$(OBJS)		:	$(VERSIONSTAMP)
+$(VERSIONSTAMP)	: FORCE
+	@echo '$(VERSION)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 endif
+.PHONY: FORCE
+FORCE:
