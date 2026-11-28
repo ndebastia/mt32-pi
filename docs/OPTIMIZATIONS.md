@@ -40,7 +40,7 @@ Rules kept from pim-32:
 
 | Change | Where | Effect |
 | --- | --- | --- |
-| Sleep UI and audio cores with the ARM generic timer event stream | `src/mt32pi.cpp` (`TimerEventStreamBitForPeriod`, `WaitForEvent`) | Cores 1 and 2 no longer spin at 100 %. The audio core wakes below one sample period; the UI core wakes sub-millisecond and still refreshes at 31.25 Hz. Build option `WFE_SLEEP=1` (default) allows A/B testing. |
+| Sleep UI and audio cores with the ARM generic timer event stream | `src/mt32pi.cpp` (`TimerEventStreamBitForPeriod`, `WaitForEvent`) | Cores 1 and 2 no longer spin at 100 %. The audio core wakes below one sample period; the UI core wakes sub-millisecond and still refreshes at 31.25 Hz. Build option `WFE_SLEEP` (default 0 since 2026-11-28, see the build-options section) allows A/B testing. |
 | Event-driven audio refill | `CMT32Pi::SoundNeedDataHandler`, `m_bAudioDataNeeded` | The DMA callback wakes the audio core with `SendEvent()` when the queue needs data; the core waits in WFE instead of polling. |
 | Firmware throttle polling rate-limited | `src/power.cpp` (`ThrottledStatusInterval`) | The `PROPTAG_GET_THROTTLED` mailbox call runs every 4 s on Pi 3/4 (1 s on Pi 5 for the fan) instead of every main-loop iteration. |
 | USB plug-and-play rate-limited | `src/mt32pi.cpp` (`m_nLastUSBUpdateTime`) | The USB tree walk runs at most four times per second, not at spin rate. Hotplug detection stays below 250 ms. |
@@ -276,8 +276,14 @@ Status on this branch:
 
 ## Build options and profiles
 
-- `WFE_SLEEP=1` (default) enables the event-stream sleep on 64-bit boards.
-  Build with `WFE_SLEEP=0` for a timing A/B against the old spin behaviour.
+- `WFE_SLEEP=0` (default since 2026-11-28) keeps the event-stream sleep **off**.
+  The audio core is never woken by the DMA: Circle fires the need-data callback
+  from `GetChunk()` when the queued bytes fall below `m_nQueueSize/2`, and one
+  chunk drains exactly half of a two-chunk queue, so the test is never true
+  (`audio_need_data` was 1 after ten minutes). Only the timer event stream woke
+  the core, which made WFE a ~6 M iterations/s spin, and the host suite (built
+  without WFE) never exercised it. Build with `WFE_SLEEP=1` to A/B it once the
+  threshold is fixed upstream.
 - `HDMI_CONSOLE=1` sends the log to HDMI; it conflicts with `hdmi_blanking=2`,
   so comment that line out in `config.txt` when using it.
 - The `sdcard/profiles/mister-3a/mt32-pi.cfg` profile is the one applied to the

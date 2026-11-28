@@ -13,7 +13,16 @@ USERBAUD?=115200
 
 # Let idle UI/audio cores sleep in WFE using the ARM generic timer event stream
 # (works on the Cortex-A53/A72 as well as the Pi 5's A76).
-WFE_SLEEP?=1
+#
+# OFF by default since 2026-11-28: the audio core is never actually woken by
+# the DMA. Circle calls the need-data callback from GetChunk() when the queued
+# bytes fall below m_nQueueSize/2, and one chunk drains exactly half of a
+# two-chunk queue, so the comparison is never true and the callback fires once
+# per boot (measured: audio_need_data=1 after ten minutes). Only the event
+# stream wakes the core, which turns WFE into a spin at ~6 M iterations/s, and
+# the host test suite (which builds without WFE) never covered that path.
+# Re-enable with WFE_SLEEP=1 once the threshold is fixed upstream.
+WFE_SLEEP?=0
 
 # Enable section garbage collection
 GC_SECTIONS?=1
