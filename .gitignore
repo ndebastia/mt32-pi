@@ -53,3 +53,6 @@ sdcard/*
 
 # Python
 __pycache__/
+
+# Editeur local (chemins absolus, specifiques a la machine)
+.vscode/
