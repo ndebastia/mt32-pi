@@ -26,11 +26,35 @@
 
 #include <circle/types.h>
 
+#include <cstdarg>
+#include <cstdio>
+
 class CBcm4343Device
 {
 public:
-	CBcm4343Device(const char* pFirmwarePath) {}
-	boolean Initialize() { return FALSE; }
+        CBcm4343Device(const char* pFirmwarePath) {}
+
+        boolean Initialize() { return FALSE; }
+
+        // Device-specific control command ("disassoc", "join", "down", ...). The
+        // host has no radio, so the shim records the last command instead of
+        // performing it: that is what lets a test assert the fault-injection hook
+        // asked the driver for the disassociation it was told to ask for.
+        boolean Control(const char* pFormat, ...)
+        {
+                va_list Args;
+                va_start(Args, pFormat);
+                vsnprintf(s_LastControlCommand, sizeof(s_LastControlCommand), pFormat, Args);
+                va_end(Args);
+
+                return TRUE;
+        }
+
+        static const char* GetLastControlCommand() { return s_LastControlCommand; }
+        static void ResetLastControlCommand() { s_LastControlCommand[0] = '\0'; }
+
+private:
+        static inline char s_LastControlCommand[64] = "";
 };
 
 #endif

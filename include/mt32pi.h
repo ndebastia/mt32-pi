@@ -56,6 +56,7 @@
 #include "midiparser.h"
 #include "net/applemidi.h"
 #include "net/ftpdaemon.h"
+#include "net/supervisor.h"
 #include "net/udpmidi.h"
 #include "pisound.h"
 #include "power.h"
@@ -130,6 +131,10 @@ private:
 
 	void UpdateUSB(bool bStartup = false);
 	void UpdateNetwork();
+	void UpdateNetworkFaultInjection();
+	void ScheduleNetworkFaultInjection();
+	void LoadNetworkRestartMarker();
+	void SaveNetworkRestartMarker(const char* pReason);
 	void UpdateMIDI();
 	void PurgeMIDIBuffers();
 	size_t ReceiveSerialMIDI(u8* pOutData, size_t nSize);
@@ -179,21 +184,21 @@ private:
 	// the transitions and the time spent down. Nothing is torn down on a drop:
 	// Circle's sockets are not bound to an address and a task blocked in Accept()
 	// cannot be cancelled, so deleting a listener from here would be a
-	// use-after-free. The counters say which layer failed instead.
-	bool m_bNetworkLinkUp;
+	// use-after-free. The counters say which layer failed; the policy in
+	// <net/supervisor.h> decides when waiting is no longer honest and the SoC has
+	// to be restarted, because Circle has no reset path for the WLAN device.
+	TNetSupervisorState m_NetSupervisor;
 	bool m_bNetworkDeviceLink;
 	bool m_bNetworkWlanConnected;
 	bool m_bNetworkDhcpBound;
-	unsigned m_nNetworkDrops;
-	unsigned m_nNetworkRecoveries;
-	unsigned m_nNetworkDownSeconds;
-	unsigned m_nNetworkLastTick;
-	unsigned m_nNetworkDownSince;
 	unsigned m_nNetworkLastNotice;
-	// Downtime is only accumulated once the link has been up at least once: the
-	// WLAN firmware load happens before the first sample, and charging that to
-	// the outage counter reported 5.7 s of "down" on a Pi that had just booted.
-	bool m_bNetworkSeenUp;
+	char m_NetLastRestart[64];
+
+	// Field fault injection: "SD:mt32-net-drop.txt" asks for one forced WLAN
+	// disassociation <n> seconds after boot, which is how the restart path below
+	// is proved on hardware instead of argued about.
+	bool m_bNetDropPending;
+	unsigned m_nNetDropTick;
 
 	CBcmRandomNumberGenerator m_Random;
 

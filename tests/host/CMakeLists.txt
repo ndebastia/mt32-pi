@@ -178,6 +178,7 @@ set(PIM32_SOURCES
 	src/midimonitor.cpp
 	src/midiparser.cpp
 	src/mt32pi.cpp
+	src/net/supervisor.cpp
 	src/power.cpp
 	src/powermonitor.cpp
 	src/status.cpp
@@ -305,6 +306,9 @@ pim32_test(test_ui_format)
 # The network supervisor runs on the target; what is pinned here is the file a
 # headless Pi is diagnosed with, so a field outage can be attributed to a layer.
 pim32_test(test_status_network)
+# The restart policy itself: a link that comes back must not cost a restart, and
+# a link that never comes back must not need a power cycle.
+pim32_test(test_net_supervisor)
 # Concurrency tests
 if(PIM32_EXPECT_SFLOAD_RACE STREQUAL "race")
 	set(SFLOAD_EXPECT race)

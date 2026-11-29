@@ -40,6 +40,8 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include "lcd/drivers/hd44780.h"
 #include "lcd/drivers/ssd1306.h"
@@ -70,7 +72,25 @@ constexpr u32 AudioStallLogIntervalMillis          = 30000;
 
 // Network drops are counted on every transition, but a flapping Wi-Fi link must
 // not fill the LCD with disconnection notices: at most one every five minutes.
-constexpr u32 NetworkNoticeInterval                = 300;
+// (The interval used to be written in ticks, i.e. it fired every 3 s.)
+constexpr u32 NetworkNoticeIntervalMillis          = 300000;
+
+// How long a lost network is tolerated before the SoC is restarted.
+//
+// A WPA re-association plus a DHCP rebind takes a few seconds when the radio is
+// healthy, so a link that comes back on its own is never touched: measured on
+// 2026-11-28, a live Pi held the link for minutes at a time and the field
+// complaint is about a link that never comes back. Sixty seconds is three times
+// the slowest healthy recovery, and the restart is the only remedy that
+// actually resets the WLAN chip (Circle has no reset path for it).
+constexpr unsigned NetRestartAfterSeconds          = 60;
+
+// Field fault injection file. Dropping the association on demand is the only
+// way to prove this path on hardware; see ScheduleNetworkFaultInjection().
+const char NetDropTriggerFile[] = "SD:mt32-net-drop.txt";
+// Written just before an automatic restart, read at the next boot, so a Pi that
+// rebooted itself is never anonymous.
+const char NetRestartMarkerFile[] = "SD:mt32-net-restart.txt";
 
 // CM_xxxCTL / A2W_PLLx_CTL bit fields, "BCM2835 ARM Peripherals" section 6.3.
 // Kept outside the guard below so the stall report compiles on every target.
@@ -170,17 +190,14 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_pAppleMIDIParticipant(nullptr),
 	  m_pUDPMIDIReceiver(nullptr),
 	  m_pFTPDaemon(nullptr),
-	  m_bNetworkLinkUp(false),
+	  m_NetSupervisor{},
 	  m_bNetworkDeviceLink(false),
 	  m_bNetworkWlanConnected(false),
 	  m_bNetworkDhcpBound(false),
-	  m_nNetworkDrops(0),
-	  m_nNetworkRecoveries(0),
-	  m_nNetworkDownSeconds(0),
-	  m_nNetworkLastTick(0),
-	  m_nNetworkDownSince(0),
 	  m_nNetworkLastNotice(0),
-	  m_bNetworkSeenUp(false),
+	  m_NetLastRestart{'\0'},
+	  m_bNetDropPending(false),
+	  m_nNetDropTick(0),
 
 	  m_pLCD(nullptr),
 	  m_nLCDUpdateTime(0),
@@ -341,6 +358,13 @@ bool CMT32Pi::Initialize(bool bSerialMIDIAvailable)
 
 	LCDLog(TLCDLogType::Startup, "Init Network");
 	InitNetwork();
+
+	// The supervisor is initialized even when there is no network: the policy then
+	// simply never sees an up sample, and the status file reports the zero counters
+	// of a build that is not supervising anything.
+	NetSupervisorInit(&m_NetSupervisor, NetRestartAfterSeconds);
+	LoadNetworkRestartMarker();
+	ScheduleNetworkFaultInjection();
 
 	// Check for Blokas Pisound, but only when not using 4-bit HD44780 (GPIO pin conflict)
 	if (m_pConfig->LCDType != CConfig::TLCDType::HD44780FourBit)
@@ -898,15 +922,17 @@ void CMT32Pi::MainTask()
 				if (m_pNet && m_bNetworkDhcpBound)
 					m_pNet->GetConfig()->GetIPAddress()->Format(&NetIPString);
 
-				const unsigned nDownNow = m_nNetworkDownSince != 0
-							  ? (nTicks - m_nNetworkDownSince) : 0;
+				const unsigned nDownNow = m_NetSupervisor.bDown
+							  ? (nTicks - m_NetSupervisor.nDownSinceTick) / HZ : 0;
 
-				SystemStatus()->SetNetwork(m_bNetworkLinkUp,
+				SystemStatus()->SetNetwork(m_NetSupervisor.bUp,
 							   static_cast<const char*>(NetIPString),
 							   m_bNetworkDeviceLink, m_bNetworkWlanConnected,
-							   m_bNetworkDhcpBound, m_nNetworkDrops,
-							   m_nNetworkRecoveries, m_nNetworkDownSeconds,
+							   m_bNetworkDhcpBound, m_NetSupervisor.nDrops,
+							   m_NetSupervisor.nRecoveries, m_NetSupervisor.nDownSeconds,
 							   nDownNow, CTimer::Get()->GetUptime());
+				SystemStatus()->SetNetworkSupervisor(m_NetSupervisor.nRestartAfterSeconds,
+								     m_NetLastRestart);
 			}
 
 			m_nLastAudioRenderCount = nRenderCalls;
@@ -1634,28 +1660,18 @@ void CMT32Pi::UpdateNetwork()
 	const bool bNetIsRunning = m_bNetworkDhcpBound && m_bNetworkDeviceLink
 				   && m_bNetworkWlanConnected;
 
-	// Account for the time spent down. The main loop runs at spin rate, so the
-	// difference of the second counter is added every pass while the link is
-	// down; the wrap-around of the subtraction is harmless. Boot time does not
-	// count: the first sample may already be several seconds after reset.
 	const unsigned nNowTicks = CTimer::Get()->GetTicks();
-	if (!bNetIsRunning && m_bNetworkSeenUp)
-		m_nNetworkDownSeconds += nNowTicks - m_nNetworkLastTick;
-	m_nNetworkLastTick = nNowTicks;
-	if (bNetIsRunning)
-		m_bNetworkSeenUp = true;
+	const bool bWasUp = m_NetSupervisor.bUp;
 
-	if (bNetIsRunning && !m_bNetworkLinkUp)
+	const TNetSupervisorAction Action =
+		NetSupervisorUpdate(&m_NetSupervisor, bNetIsRunning, nNowTicks, HZ);
+
+	if (!bWasUp && m_NetSupervisor.bUp)
 	{
-		if (m_nNetworkDownSince != 0)
-		{
-			LOGNOTE("Network recovered after %u s",
-				nNowTicks - m_nNetworkDownSince);
-			m_nNetworkDownSince = 0;
-			++m_nNetworkRecoveries;
-		}
+		if (m_NetSupervisor.nRecoveries > 0)
+			LOGNOTE("Network recovered");
 	}
-	else if (!bNetIsRunning && m_bNetworkLinkUp)
+	else if (bWasUp && !m_NetSupervisor.bUp)
 	{
 		// One log line per drop, naming the layer that failed first: a lost
 		// association and a lost lease look identical from the outside.
@@ -1663,11 +1679,29 @@ void CMT32Pi::UpdateNetwork()
 			m_bNetworkDeviceLink ? 1 : 0,
 			m_bNetworkWlanConnected ? 1 : 0,
 			m_bNetworkDhcpBound ? 1 : 0);
-		m_nNetworkDownSince = nNowTicks != 0 ? nNowTicks : 1;
-		++m_nNetworkDrops;
 	}
 
-	m_bNetworkLinkUp = bNetIsRunning;
+	if (bNetIsRunning)
+		UpdateNetworkFaultInjection();
+
+	if (Action == TNetSupervisorAction::Restart)
+	{
+		// Nothing else resets the WLAN device: Circle can reload its firmware but
+		// the net task keeps using the object, and the net subsystem cannot be
+		// destroyed because CNetTask holds a raw pointer to it. The marker file is
+		// what makes this restart readable at the next boot instead of looking
+		// like a power cut.
+		LOGNOTE("Network down for %u s -- restarting to reset the WLAN device",
+			m_NetSupervisor.nDownSeconds);
+		SaveNetworkRestartMarker("wlan-lost");
+		LCDLog(TLCDLogType::Warning, "Net %us: restarting",
+			m_NetSupervisor.nDownSeconds);
+
+		// CKernel::Run() always returns ShutdownReboot, so leaving the main loop is
+		// the cleanest restart available (same path as the SysEx reboot command).
+		m_bRunning = false;
+		return;
+	}
 
 	if (!m_bNetworkReady && bNetIsRunning)
 	{
@@ -1733,11 +1767,136 @@ void CMT32Pi::UpdateNetwork()
 		//
 		// The LCD notice is rate limited: a flapping link would otherwise fill the
 		// display with nothing but disconnection lines.
-		if (m_nNetworkDrops == 1 || (nNowTicks - m_nNetworkLastNotice) >= NetworkNoticeInterval)
+		if (m_NetSupervisor.nDrops == 1
+		    || (nNowTicks - m_nNetworkLastNotice) >= MSEC2HZ(NetworkNoticeIntervalMillis))
 		{
 			LCDLog(TLCDLogType::Notice, "%s disconnected!", GetNetworkDeviceShortName());
 			m_nNetworkLastNotice = nNowTicks;
 		}
+	}
+}
+
+//
+// Network restart forensics and fault injection.
+//
+// Both write one small text file on the SD card. They run from the main task at
+// most once per boot, never from the audio path, and never during an outage
+// (the injection is scheduled while the link is up) so the FTP daemon's own
+// FatFs calls are not concurrent with them.
+//
+
+void CMT32Pi::LoadNetworkRestartMarker()
+{
+	m_NetLastRestart[0] = '\0';
+
+	FIL File;
+	if (f_open(&File, NetRestartMarkerFile, FA_READ) != FR_OK)
+		return;
+
+	char Text[sizeof(m_NetLastRestart)];
+	UINT nRead = 0;
+	if (f_read(&File, Text, sizeof(Text) - 1, &nRead) != FR_OK)
+		nRead = 0;
+	f_close(&File);
+	Text[nRead] = '\0';
+
+	// One line, printable, no trailing newline: it goes straight into the status
+	// file, whose reader splits on '\n'.
+	for (UINT n = 0; n < nRead; ++n)
+		if (Text[n] == '\n' || Text[n] == '\r' || (Text[n] < 0x20) || Text[n] > 0x7E)
+			Text[n] = ' ';
+
+	m_NetLastRestart[0] = '\0';
+	strncpy(m_NetLastRestart, Text, sizeof(m_NetLastRestart) - 1);
+	m_NetLastRestart[sizeof(m_NetLastRestart) - 1] = '\0';
+
+	size_t nEnd = strlen(m_NetLastRestart);
+	while (nEnd > 0 && m_NetLastRestart[nEnd - 1] == ' ')
+		m_NetLastRestart[--nEnd] = '\0';
+
+	LOGNOTE("Last automatic restart: %s",
+		m_NetLastRestart[0] != '\0' ? m_NetLastRestart : "(empty marker)");
+}
+
+void CMT32Pi::SaveNetworkRestartMarker(const char* pReason)
+{
+	char Text[96];
+	const int nLength = snprintf(Text, sizeof(Text), "%s uptime_s=%u down_s=%u",
+				     pReason ? pReason : "net-lost", CTimer::Get()->GetUptime(),
+				     m_NetSupervisor.nDownSeconds);
+	if (nLength <= 0)
+		return;
+
+	FIL File;
+	if (f_open(&File, NetRestartMarkerFile, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+	{
+		LOGWARN("Cannot write %s", NetRestartMarkerFile);
+		return;
+	}
+
+	UINT nWritten = 0;
+	const UINT nBytes = nLength < static_cast<int>(sizeof(Text))
+			    ? static_cast<UINT>(nLength) : static_cast<UINT>(sizeof(Text) - 1);
+	f_write(&File, Text, nBytes, &nWritten);
+	f_close(&File);
+}
+
+void CMT32Pi::ScheduleNetworkFaultInjection()
+{
+	m_bNetDropPending = false;
+	m_nNetDropTick = 0;
+
+	if (!m_pNet || m_pConfig->NetworkMode != CConfig::TNetworkMode::WiFi)
+		return;
+
+	FIL File;
+	if (f_open(&File, NetDropTriggerFile, FA_READ) != FR_OK)
+		return;
+
+	char Text[16];
+	UINT nRead = 0;
+	if (f_read(&File, Text, sizeof(Text) - 1, &nRead) != FR_OK)
+		nRead = 0;
+	f_close(&File);
+	Text[nRead] = '\0';
+
+	// "done" is what this function leaves behind, so a later boot stays quiet.
+	if (nRead == 0 || Text[0] == 'd' || Text[0] == 'D')
+		return;
+
+	const unsigned nDelaySeconds = static_cast<unsigned>(strtoul(Text, nullptr, 10));
+	if (nDelaySeconds == 0 || nDelaySeconds > 3600)
+		return;
+
+	m_nNetDropTick = CTimer::Get()->GetTicks() + nDelaySeconds * HZ;
+	m_bNetDropPending = true;
+
+	LOGNOTE("Fault injection armed: WLAN disassociation in %u s", nDelaySeconds);
+	LCDLog(TLCDLogType::Warning, "Net drop in %us", nDelaySeconds);
+}
+
+void CMT32Pi::UpdateNetworkFaultInjection()
+{
+	if (!m_bNetDropPending)
+		return;
+
+	if (static_cast<int>(CTimer::Get()->GetTicks() - m_nNetDropTick) < 0)
+		return;
+
+	m_bNetDropPending = false;
+
+	LOGNOTE("Fault injection: forcing a WLAN disassociation");
+	if (!m_WLAN.Control("disassoc 1"))
+		LOGWARN("Fault injection: the driver refused the disassociation");
+
+	// Consume the trigger: the same card must not drop the link again after the
+	// automatic restart it is about to cause.
+	FIL File;
+	if (f_open(&File, NetDropTriggerFile, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
+	{
+		UINT nWritten = 0;
+		f_write(&File, "done", 4, &nWritten);
+		f_close(&File);
 	}
 }
 

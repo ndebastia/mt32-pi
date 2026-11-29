@@ -265,6 +265,51 @@ waits on a synchronisation event that `Close()` never sets, so deleting a
 listener from the supervisor would leave that task holding a freed object. The
 supervisor therefore measures instead of restarting.
 
+### Self-healing a link that does not come back (2026-11-28, second round)
+
+Measuring was not enough: the field complaint is "the Wi-Fi falls and I have to
+power-cycle the Pi", and nothing in the software ever reset the radio. There is
+also no *safe* way to do it in-process — `CBcm4343Device::Initialize()` does
+reload the firmware, but `CNetDeviceLayer::Process()` keeps calling
+`SendFrame()`/`ReceiveFrame()` on the same object from the net task, and
+`CNetSubSystem` cannot be destroyed at all because `CNetTask` holds a raw
+pointer to it and loops for ever. **The only remedy that resets the WLAN chip is
+a restart of the SoC**, so that is what the supervisor now does, by itself:
+
+- `src/net/supervisor.cpp` holds the policy and no I/O: one down edge, one
+  timer, one action. It is driven from `UpdateNetwork()` and unit-tested on the
+  host (`tests/host/tests/test_net_supervisor.cpp`).
+- An outage that lasts `NetRestartAfterSeconds` (60 s) **after the link has
+  been up at least once in this boot** ends the main loop, and `CKernel::Run()`
+  always returns `ShutdownReboot`, so the Pi restarts on the same path as the
+  SysEx reboot command.
+- A network that has *never* been up is not restarted: the access point may
+  simply be absent, and restarting there would loop for ever. The counters stay
+  at zero and the LCD shows no address, which is the honest report.
+- Before restarting, `SD:mt32-net-restart.txt` is written with the reason, the
+  uptime and the measured outage. `LoadNetworkRestartMarker()` reads it at the
+  next boot and `mt32pi-status.txt` publishes it as `net_last_restart=`
+  (with `net_restart_after_s=` for the threshold), so a Pi that rebooted itself
+  is never mistaken for a power cut.
+
+Two accounting bugs were fixed in the same pass, both of them "ticks treated as
+seconds" (Circle's `CTimer::GetTicks()` counts `HZ` = 100 per second):
+`net_down_s` accumulated per-sample tick deltas into a field named seconds
+(100x too large, and it charged the boot delay), and the disconnection notice
+used a 300-tick interval, so the "one every five minutes" it promised was one
+every three seconds. The outage is now derived from the down edge
+(`(now - edge) / HZ`), which is exact and survives the 32-bit wrap, and the
+notice interval is written in milliseconds.
+
+**Fault injection, so this is measured and not argued.** Dropping the
+association on demand is the only way to prove the path on hardware: put a
+number of seconds in `SD:mt32-net-drop.txt` and the next boot forces
+`CBcm4343Device::Control("disassoc 1")` after that delay, then rewrites the file
+to `done`. If `wpa_supplicant` re-associates and DHCP rebinds, the Pi keeps
+running and `net_recoveries` climbs; if it does not, the Pi restarts itself
+after 60 s and the next status read carries the marker. Either outcome is a
+measurement, and neither requires reaching for the power switch.
+
 **FTP availability bug (same date).** `CFTPDaemon` allowed a single worker
 (`MaxConnections = 1`) and answered `421 Maximum number of connections
 reached` to every further connection. A worker that has accepted a PASV/EPSV

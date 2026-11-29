@@ -109,3 +109,42 @@ TEST(NetworkStatusTruncatesALongAddress)
 	CHECK(Contains(Text, "net_ip=255.255.255.255.255."));
 	CHECK(Contains(Text, "\nnet_device_link=yes\n"));
 }
+
+TEST(NetworkStatusNamesTheRestartPolicy)
+{
+	// A Pi that restarted itself must say so, and the threshold must travel with
+	// the report: otherwise the next reader cannot tell a self-heal from a power
+	// cut, which is exactly the confusion this whole path exists to remove.
+	SystemStatus()->SetNetworkSupervisor(60, "wlan-lost uptime_s=812 down_s=64");
+
+	const std::string Text = Snapshot();
+	CHECK(Contains(Text, "net_restart_after_s=60"));
+	CHECK(Contains(Text, "net_last_restart=wlan-lost uptime_s=812 down_s=64"));
+}
+
+TEST(NetworkStatusOmitsAMissingRestartMarker)
+{
+	// No marker file on the card: the field must still be present and parsable.
+	SystemStatus()->SetNetworkSupervisor(60, nullptr);
+
+	CHECK(Contains(Snapshot(), "net_last_restart=none"));
+}
+
+TEST(NetworkStatusFitsTheTransferBuffer)
+{
+	// The FTP daemon transfers the status in a single buffer sized from this
+	// constant. Silent truncation would drop the last keys and look like an old
+	// kernel, so the worst case has to fit.
+	SystemStatus()->SetNetwork(true, "255.255.255.255.255.255.255.255", true, true, true,
+				   4294967295u, 4294967295u, 4294967295u, 4294967295u, 4294967295u);
+	SystemStatus()->SetNetworkSupervisor(4294967295u,
+					     "wlan-lost uptime_s=4294967295 down_s=4294967295");
+
+	char Buffer[SystemStatusMaxSize];
+	const size_t nLength = SystemStatus()->Format(Buffer, sizeof(Buffer));
+
+	CHECK(nLength > 0);
+	CHECK(nLength < sizeof(Buffer));
+	// The last key is the one truncation would eat first.
+	CHECK(std::string(Buffer, nLength).find("net_last_restart=") != std::string::npos);
+}

@@ -27,6 +27,13 @@
 
 #include "threadsafety.h"
 
+// The whole status text is handed to the FTP daemon in one buffer. A text that
+// grows past that buffer is truncated silently: the missing keys then look like
+// a kernel from an older build rather than like an overflow. The size lives
+// here once, the FTP daemon sizes its transfer buffer from it, and a host test
+// asserts that a fully populated status still fits.
+constexpr size_t SystemStatusMaxSize = 1536;
+
 // A small read-only snapshot of the running build and power state. It is
 // updated from the main/UI tasks and served as a virtual file by the FTP
 // server, so a headless Pi can be inspected from the network without a serial
@@ -59,6 +66,11 @@ public:
                         bool bWlanConnected, bool bDhcpBound, unsigned nDrops,
                         unsigned nRecoveries, unsigned nDownSeconds,
                         unsigned nDownNowSeconds, unsigned nUptimeSeconds);
+
+        // Why the supervisor is about to restart the SoC, and why it restarted it
+        // last time. The marker survives the restart on the SD card, so a Pi that
+        // rebooted on its own is never anonymous.
+        void SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart);
 
 	// Audio path health: DMA callback count, stalls and recoveries, plus the raw
 	// PCM/PLLD/DMA registers. A silent I2S device with a full queue has no other
@@ -145,6 +157,8 @@ private:
         unsigned m_nNetDownSeconds GUARDED_BY(m_Lock);
         unsigned m_nNetDownNowSeconds GUARDED_BY(m_Lock);
         unsigned m_nUptimeSeconds GUARDED_BY(m_Lock);
+        unsigned m_nNetRestartAfterSeconds GUARDED_BY(m_Lock);
+        char m_NetLastRestart[64] GUARDED_BY(m_Lock);
 };
 
 CSystemStatus* SystemStatus();

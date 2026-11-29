@@ -72,7 +72,9 @@ CSystemStatus::CSystemStatus()
        m_nNetRecoveries(0),
        m_nNetDownSeconds(0),
        m_nNetDownNowSeconds(0),
-       m_nUptimeSeconds(0)
+	   m_nUptimeSeconds(0),
+	   m_nNetRestartAfterSeconds(0),
+	   m_NetLastRestart{"none"}
 {
 }
 
@@ -235,6 +237,23 @@ void CSystemStatus::SetNetwork(bool bReady, const char* pIPAddress, bool bDevice
 	m_Lock.Release();
 }
 
+void CSystemStatus::SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart)
+{
+	m_Lock.Acquire();
+
+	m_nNetRestartAfterSeconds = nRestartAfterSeconds;
+
+	if (pLastRestart && pLastRestart[0] != '\0')
+	{
+		strncpy(m_NetLastRestart, pLastRestart, sizeof(m_NetLastRestart) - 1);
+		m_NetLastRestart[sizeof(m_NetLastRestart) - 1] = '\0';
+	}
+	else
+		strncpy(m_NetLastRestart, "none", sizeof(m_NetLastRestart) - 1);
+
+	m_Lock.Release();
+}
+
 size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 {
 	if (!pBuffer || nSize == 0)
@@ -298,7 +317,9 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"net_drops=%u\n"
 		"net_recoveries=%u\n"
 		"net_down_s=%u\n"
-		"net_down_now_s=%u\n",
+		"net_down_now_s=%u\n"
+		"net_restart_after_s=%u\n"
+		"net_last_restart=%s\n",
 		m_Version,
 		m_nUptimeSeconds,
 		m_OutputDevice,
@@ -355,7 +376,9 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
                 m_nNetDrops,
                 m_nNetRecoveries,
                 m_nNetDownSeconds,
-                m_nNetDownNowSeconds);
+                m_nNetDownNowSeconds,
+                m_nNetRestartAfterSeconds,
+                m_NetLastRestart);
 
 	m_Lock.Release();
 
