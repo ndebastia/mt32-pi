@@ -307,8 +307,37 @@ number of seconds in `SD:mt32-net-drop.txt` and the next boot forces
 `CBcm4343Device::Control("disassoc 1")` after that delay, then rewrites the file
 to `done`. If `wpa_supplicant` re-associates and DHCP rebinds, the Pi keeps
 running and `net_recoveries` climbs; if it does not, the Pi restarts itself
-after 60 s and the next status read carries the marker. Either outcome is a
-measurement, and neither requires reaching for the power switch.
+after 60 s and the next status read carries the marker.
+
+Measured on 2026-11-29 with that hook: the forced disassociation **blocked the
+main task**, so the supervisor's own 60 s timer never ran — the 15 s hardware
+watchdog restarted the SoC instead (`net_last_restart=none`,
+`throttled=0x00050000` on the next boot). Two conclusions: the hardware
+watchdog is the real net for a wedged `Control()`/`wlcmdint()` path, and the
+fault-injection file must be treated as a destructive test hook, not as a
+routine switch.
+
+### First boot without a network (reported 2026-11-29)
+
+The field symptom is not only a link that falls: the Pi often boots with **no
+network at all** and only a second reboot brings it up. That case never hangs,
+so the watchdog is silent, and the outage policy above deliberately ignores a
+network that was never up (an absent access point must not loop). It is
+therefore handled by its own, bounded, boot-level retry:
+
+- `boot uptime_s=… link=… wlan=… dhcp=… thr=…` plus `retries=N` go to
+  `SD:mt32-net-boot.txt` at `t≈20 s`. This is the only evidence that survives a
+  boot whose network never comes up, since such a boot cannot serve its own
+  status file; the next boot reads the file and publishes the line as
+  `net_prev_boot=` (with `net_boot_retries=`), which names the layer that
+  failed — radio, WPA handshake, or lease.
+- No link at `t=40 s` ⇒ one restart, `NetBootRetriesMax` = 3 consecutive
+  retries, then the boot is left alone. The counter is persisted in the same
+  file and cleared after 60 s of a link that stays up, so unrelated power
+  cycles do not exhaust the budget.
+- Both restarts write `SD:mt32-net-restart.txt` with the reason
+  (`boot-no-link` or `wlan-lost`), which the next boot publishes as
+  `net_last_restart=`.
 
 **FTP availability bug (same date).** `CFTPDaemon` allowed a single worker
 (`MaxConnections = 1`) and answered `421 Maximum number of connections

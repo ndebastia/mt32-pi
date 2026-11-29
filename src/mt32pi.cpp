@@ -85,12 +85,30 @@ constexpr u32 NetworkNoticeIntervalMillis          = 300000;
 // actually resets the WLAN chip (Circle has no reset path for it).
 constexpr unsigned NetRestartAfterSeconds          = 60;
 
+// The field failure this exists for, reported 2026-11-29: "the network is not
+// working on the first boot, I often have to restart a second time". Nothing
+// hangs in that case, so the watchdog never fires and the outage policy above
+// deliberately ignores a network that was never up. The boot itself is retried
+// instead, a bounded number of times: a genuinely absent access point costs
+// three restarts and then a quiet boot, not an endless loop.
+constexpr unsigned NetBootRetryAfterSeconds        = 40;
+constexpr unsigned NetBootRetriesMax               = 3;
+// A link that stays up this long clears the retry budget, so unrelated power
+// cycles weeks apart do not add up to an exhausted budget.
+constexpr unsigned NetStableSeconds                = 60;
+// First boot-record sample. Early enough to capture a boot that never works,
+// late enough that the WLAN firmware load is over.
+constexpr unsigned NetBootRecordAtSeconds          = 20;
+
 // Field fault injection file. Dropping the association on demand is the only
 // way to prove this path on hardware; see ScheduleNetworkFaultInjection().
 const char NetDropTriggerFile[] = "SD:mt32-net-drop.txt";
 // Written just before an automatic restart, read at the next boot, so a Pi that
 // rebooted itself is never anonymous.
 const char NetRestartMarkerFile[] = "SD:mt32-net-restart.txt";
+// Witnesses of the boot, written once the boot is old enough to be judged, and
+// the consecutive boot-retry counter. Read by the next boot and published.
+const char NetBootRecordFile[] = "SD:mt32-net-boot.txt";
 
 // CM_xxxCTL / A2W_PLLx_CTL bit fields, "BCM2835 ARM Peripherals" section 6.3.
 // Kept outside the guard below so the stall report compiles on every target.
@@ -196,6 +214,11 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_bNetworkDhcpBound(false),
 	  m_nNetworkLastNotice(0),
 	  m_NetLastRestart{'\0'},
+	  m_nNetBootRetries(0),
+	  m_bNetBootRecordSaved(false),
+	  m_NetPrevBoot{'\0'},
+	  m_bNetUpTimerRunning(false),
+	  m_nNetUpSinceTick(0),
 	  m_bNetDropPending(false),
 	  m_nNetDropTick(0),
 
@@ -362,7 +385,9 @@ bool CMT32Pi::Initialize(bool bSerialMIDIAvailable)
 	// The supervisor is initialized even when there is no network: the policy then
 	// simply never sees an up sample, and the status file reports the zero counters
 	// of a build that is not supervising anything.
-	NetSupervisorInit(&m_NetSupervisor, NetRestartAfterSeconds);
+	LoadNetworkBootRecord();
+	NetSupervisorInit(&m_NetSupervisor, NetRestartAfterSeconds, NetBootRetryAfterSeconds,
+			  m_nNetBootRetries < NetBootRetriesMax ? NetBootRetriesMax - m_nNetBootRetries : 0);
 	LoadNetworkRestartMarker();
 	ScheduleNetworkFaultInjection();
 
@@ -932,7 +957,8 @@ void CMT32Pi::MainTask()
 							   m_NetSupervisor.nRecoveries, m_NetSupervisor.nDownSeconds,
 							   nDownNow, CTimer::Get()->GetUptime());
 				SystemStatus()->SetNetworkSupervisor(m_NetSupervisor.nRestartAfterSeconds,
-								     m_NetLastRestart);
+								     m_NetLastRestart, m_nNetBootRetries,
+								     m_NetPrevBoot);
 			}
 
 			m_nLastAudioRenderCount = nRenderCalls;
@@ -1686,21 +1712,63 @@ void CMT32Pi::UpdateNetwork()
 
 	if (Action == TNetSupervisorAction::Restart)
 	{
-		// Nothing else resets the WLAN device: Circle can reload its firmware but
-		// the net task keeps using the object, and the net subsystem cannot be
-		// destroyed because CNetTask holds a raw pointer to it. The marker file is
-		// what makes this restart readable at the next boot instead of looking
-		// like a power cut.
-		LOGNOTE("Network down for %u s -- restarting to reset the WLAN device",
-			m_NetSupervisor.nDownSeconds);
-		SaveNetworkRestartMarker("wlan-lost");
-		LCDLog(TLCDLogType::Warning, "Net %us: restarting",
-			m_NetSupervisor.nDownSeconds);
+		// Two different failures use the same remedy, because it is the only one
+		// that resets the WLAN device: Circle can reload its firmware but the net
+		// task keeps using the object, and the net subsystem cannot be destroyed
+		// because CNetTask holds a raw pointer to it.
+		const bool bBootRetry = !m_NetSupervisor.bSeenUp;
+		if (bBootRetry)
+			++m_nNetBootRetries;
+
+		// The markers are what make this restart readable at the next boot instead
+		// of looking like a power cut.
+		SaveNetworkBootRecord();
+		SaveNetworkRestartMarker(bBootRetry ? "boot-no-link" : "wlan-lost");
+
+		if (bBootRetry)
+		{
+			LOGNOTE("No network %u s after boot -- restarting (boot retry %u/%u)",
+				CTimer::Get()->GetUptime(), m_nNetBootRetries, NetBootRetriesMax);
+			LCDLog(TLCDLogType::Warning, "No net: retry %u/%u",
+				m_nNetBootRetries, NetBootRetriesMax);
+		}
+		else
+		{
+			LOGNOTE("Network down for %u s -- restarting to reset the WLAN device",
+				m_NetSupervisor.nDownSeconds);
+			LCDLog(TLCDLogType::Warning, "Net %us: restarting",
+				m_NetSupervisor.nDownSeconds);
+		}
 
 		// CKernel::Run() always returns ShutdownReboot, so leaving the main loop is
 		// the cleanest restart available (same path as the SysEx reboot command).
 		m_bRunning = false;
 		return;
+	}
+
+	// A boot record sample is taken once the boot is old enough to judge: a boot
+	// whose network never comes up cannot serve its own status file, so this line
+	// is the only evidence of it that survives the retry.
+	if (!m_bNetBootRecordSaved && CTimer::Get()->GetUptime() >= NetBootRecordAtSeconds)
+	{
+		m_bNetBootRecordSaved = true;
+		SaveNetworkBootRecord();
+	}
+
+	// A link that stays up clears the boot-retry budget.
+	if (!bWasUp && m_NetSupervisor.bUp)
+	{
+		m_bNetUpTimerRunning = true;
+		m_nNetUpSinceTick = nNowTicks;
+	}
+	else if (bWasUp && !m_NetSupervisor.bUp)
+		m_bNetUpTimerRunning = false;
+
+	if (   m_bNetUpTimerRunning && m_nNetBootRetries != 0
+	    && (nNowTicks - m_nNetUpSinceTick) >= MSEC2HZ(NetStableSeconds * 1000))
+	{
+		m_nNetBootRetries = 0;
+		SaveNetworkBootRecord();
 	}
 
 	if (!m_bNetworkReady && bNetIsRunning)
@@ -1784,6 +1852,78 @@ void CMT32Pi::UpdateNetwork()
 // (the injection is scheduled while the link is up) so the FTP daemon's own
 // FatFs calls are not concurrent with them.
 //
+
+void CMT32Pi::LoadNetworkBootRecord()
+{
+	m_nNetBootRetries = 0;
+	m_NetPrevBoot[0] = '\0';
+
+	FIL File;
+	if (f_open(&File, NetBootRecordFile, FA_READ) != FR_OK)
+		return;
+
+	char Text[192];
+	UINT nRead = 0;
+	if (f_read(&File, Text, sizeof(Text) - 1, &nRead) != FR_OK)
+		nRead = 0;
+	f_close(&File);
+	Text[nRead] = '\0';
+
+	// First line: the witnesses of the boot that has just ended. It is the only
+	// trace of a boot whose network never came up, because such a boot cannot
+	// serve its own status file.
+	UINT nLineEnd = 0;
+	while (nLineEnd < nRead && Text[nLineEnd] != '\n' && Text[nLineEnd] != '\r')
+		++nLineEnd;
+
+	for (UINT n = 0; n < nLineEnd; ++n)
+		if (Text[n] < 0x20 || Text[n] > 0x7E)
+			Text[n] = ' ';
+
+	const size_t nCopy = nLineEnd < sizeof(m_NetPrevBoot) - 1 ? nLineEnd : sizeof(m_NetPrevBoot) - 1;
+	strncpy(m_NetPrevBoot, Text, nCopy);
+	m_NetPrevBoot[nCopy] = '\0';
+
+	// Second line: consecutive boot retries already spent.
+	const char* pRetries = strstr(Text, "retries=");
+	if (pRetries)
+	{
+		const unsigned long nRetries = strtoul(pRetries + 8, nullptr, 10);
+		if (nRetries < 1000)
+			m_nNetBootRetries = static_cast<unsigned>(nRetries);
+	}
+
+	if (m_NetPrevBoot[0] != '\0' || m_nNetBootRetries != 0)
+		LOGNOTE("Previous boot: %s (boot retries used: %u)",
+			m_NetPrevBoot[0] != '\0' ? m_NetPrevBoot : "no record", m_nNetBootRetries);
+}
+
+void CMT32Pi::SaveNetworkBootRecord()
+{
+	char Text[192];
+	const int nLength = snprintf(Text, sizeof(Text),
+				     "boot uptime_s=%u link=%d wlan=%d dhcp=%d thr=0x%08x\nretries=%u\n",
+				     CTimer::Get()->GetUptime(),
+				     m_bNetworkDeviceLink ? 1 : 0,
+				     m_bNetworkWlanConnected ? 1 : 0,
+				     m_bNetworkDhcpBound ? 1 : 0,
+				     GetThrottledStatus(), m_nNetBootRetries);
+	if (nLength <= 0)
+		return;
+
+	FIL File;
+	if (f_open(&File, NetBootRecordFile, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+	{
+		LOGWARN("Cannot write %s", NetBootRecordFile);
+		return;
+	}
+
+	UINT nWritten = 0;
+	const UINT nBytes = nLength < static_cast<int>(sizeof(Text))
+			    ? static_cast<UINT>(nLength) : static_cast<UINT>(sizeof(Text) - 1);
+	f_write(&File, Text, nBytes, &nWritten);
+	f_close(&File);
+}
 
 void CMT32Pi::LoadNetworkRestartMarker()
 {

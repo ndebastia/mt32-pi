@@ -135,6 +135,8 @@ private:
 	void ScheduleNetworkFaultInjection();
 	void LoadNetworkRestartMarker();
 	void SaveNetworkRestartMarker(const char* pReason);
+	void LoadNetworkBootRecord();
+	void SaveNetworkBootRecord();
 	void UpdateMIDI();
 	void PurgeMIDIBuffers();
 	size_t ReceiveSerialMIDI(u8* pOutData, size_t nSize);
@@ -193,6 +195,17 @@ private:
 	bool m_bNetworkDhcpBound;
 	unsigned m_nNetworkLastNotice;
 	char m_NetLastRestart[64];
+
+	// Boot record (SD:mt32-net-boot.txt). One line of witnesses written early
+	// enough to survive a boot whose network never comes up, plus the number of
+	// consecutive boot retries already spent. The previous boot's line is kept in
+	// RAM and published by the status file, because the file itself is rewritten
+	// by the boot that finally works.
+	unsigned m_nNetBootRetries;
+	bool m_bNetBootRecordSaved;
+	char m_NetPrevBoot[80];
+	bool m_bNetUpTimerRunning;
+	unsigned m_nNetUpSinceTick;
 
 	// Field fault injection: "SD:mt32-net-drop.txt" asks for one forced WLAN
 	// disassociation <n> seconds after boot, which is how the restart path below

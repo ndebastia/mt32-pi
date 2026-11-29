@@ -21,18 +21,22 @@
 
 #include <net/supervisor.h>
 
-void NetSupervisorInit (TNetSupervisorState *pState, unsigned nRestartAfterSeconds)
+void NetSupervisorInit (TNetSupervisorState *pState, unsigned nRestartAfterSeconds,
+			unsigned nBootRetryAfterSeconds, unsigned nBootRetriesLeft)
 {
 	pState->bUp = false;
 	pState->bSeenUp = false;
 	pState->bRestartIssued = false;
 	pState->bDown = false;
+	pState->bBootRetryIssued = false;
 	pState->nDrops = 0;
 	pState->nRecoveries = 0;
 	pState->nDownSeconds = 0;
 	pState->nDownSinceTick = 0;
 	pState->nLastTick = 0;
 	pState->nRestartAfterSeconds = nRestartAfterSeconds;
+	pState->nBootRetryAfterSeconds = nBootRetryAfterSeconds;
+	pState->nBootRetriesLeft = nBootRetriesLeft;
 }
 
 TNetSupervisorAction NetSupervisorUpdate (TNetSupervisorState *pState, bool bUp,
@@ -63,14 +67,25 @@ TNetSupervisorAction NetSupervisorUpdate (TNetSupervisorState *pState, bool bUp,
 	}
 
 	// A network that has never been up is not an outage of a working link: the
-	// access point may simply be absent, in which case restarting would loop.
-	// The user sees it at boot (no address on the LCD) and the drop counters
-	// stay at zero, which is the honest report.
+	// access point may simply be absent. It is retried a bounded number of times
+	// instead, because the field failure is "the first boot has no network and a
+	// second reboot fixes it", and then left alone: an absent access point must
+	// not cost an endless restart loop.
 	if (!pState->bSeenUp)
 	{
 		pState->bDown = false;
 		pState->nDownSinceTick = 0;
 		pState->nDownSeconds = 0;
+
+		if (   pState->nBootRetryAfterSeconds != 0
+		    && pState->nBootRetriesLeft != 0
+		    && !pState->bBootRetryIssued
+		    && (nNowTick / nTicksPerSecond) >= pState->nBootRetryAfterSeconds)
+		{
+			pState->bBootRetryIssued = true;
+
+			return TNetSupervisorAction::Restart;
+		}
 
 		return TNetSupervisorAction::None;
 	}

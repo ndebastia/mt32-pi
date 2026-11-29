@@ -115,19 +115,26 @@ TEST(NetworkStatusNamesTheRestartPolicy)
 	// A Pi that restarted itself must say so, and the threshold must travel with
 	// the report: otherwise the next reader cannot tell a self-heal from a power
 	// cut, which is exactly the confusion this whole path exists to remove.
-	SystemStatus()->SetNetworkSupervisor(60, "wlan-lost uptime_s=812 down_s=64");
+	SystemStatus()->SetNetworkSupervisor(60, "wlan-lost uptime_s=812 down_s=64", 0,
+					     "boot uptime_s=20 link=0 wlan=0 dhcp=0 thr=0x00050000");
 
 	const std::string Text = Snapshot();
 	CHECK(Contains(Text, "net_restart_after_s=60"));
 	CHECK(Contains(Text, "net_last_restart=wlan-lost uptime_s=812 down_s=64"));
+	// The previous boot's witnesses are the only trace of a boot whose network
+	// never came up, so they must travel with the current status.
+	CHECK(Contains(Text, "net_prev_boot=boot uptime_s=20 link=0 wlan=0 dhcp=0"));
+	CHECK(Contains(Text, "net_boot_retries=0"));
 }
 
 TEST(NetworkStatusOmitsAMissingRestartMarker)
 {
 	// No marker file on the card: the field must still be present and parsable.
-	SystemStatus()->SetNetworkSupervisor(60, nullptr);
+	SystemStatus()->SetNetworkSupervisor(60, nullptr, 0, nullptr);
 
-	CHECK(Contains(Snapshot(), "net_last_restart=none"));
+	const std::string Text = Snapshot();
+	CHECK(Contains(Text, "net_last_restart=none"));
+	CHECK(Contains(Text, "net_prev_boot=none"));
 }
 
 TEST(NetworkStatusFitsTheTransferBuffer)
@@ -138,7 +145,9 @@ TEST(NetworkStatusFitsTheTransferBuffer)
 	SystemStatus()->SetNetwork(true, "255.255.255.255.255.255.255.255", true, true, true,
 				   4294967295u, 4294967295u, 4294967295u, 4294967295u, 4294967295u);
 	SystemStatus()->SetNetworkSupervisor(4294967295u,
-					     "wlan-lost uptime_s=4294967295 down_s=4294967295");
+					     "wlan-lost uptime_s=4294967295 down_s=4294967295",
+					     4294967295u,
+					     "boot uptime_s=4294967295 link=0 wlan=0 dhcp=0 thr=0xffffffff");
 
 	char Buffer[SystemStatusMaxSize];
 	const size_t nLength = SystemStatus()->Format(Buffer, sizeof(Buffer));

@@ -34,11 +34,13 @@ namespace
 {
         constexpr unsigned HZ = 100;
         constexpr unsigned RestartAfter = 60;
+        constexpr unsigned BootRetryAfter = 40;
+        constexpr unsigned BootRetriesMax = 3;
 
-        TNetSupervisorState MakeState()
+        TNetSupervisorState MakeState(unsigned nBootRetriesLeft = BootRetriesMax)
         {
                 TNetSupervisorState State;
-                NetSupervisorInit(&State, RestartAfter);
+                NetSupervisorInit(&State, RestartAfter, BootRetryAfter, nBootRetriesLeft);
                 return State;
         }
 }
@@ -80,9 +82,10 @@ TEST(SupervisorRestartsOnceAfterTheWindow)
 
 TEST(SupervisorNeverRestartsANetworkThatWasNeverUp)
 {
-        // Boot with the access point switched off. Restarting here would loop for
-        // ever, and the user already sees "no address" on the display.
-        TNetSupervisorState State = MakeState();
+        // Boot with the access point switched off, after the boot retries have been
+        // spent. Restarting further would loop for ever, and the user already sees
+        // "no address" on the display.
+        TNetSupervisorState State = MakeState(0);
 
         for (unsigned nSecond = 0; nSecond <= 900; ++nSecond)
                 CHECK(NetSupervisorUpdate(&State, false, nSecond * HZ, HZ) == TNetSupervisorAction::None);
@@ -91,6 +94,64 @@ TEST(SupervisorNeverRestartsANetworkThatWasNeverUp)
         CHECK(State.nRecoveries == 0);
         CHECK(State.nDownSeconds == 0);
         CHECK(State.bSeenUp == false);
+}
+
+TEST(SupervisorRetriesABootThatHasNoLink)
+{
+        // The field failure: the first boot has no network and a second reboot fixes
+        // it. Retry once, from the boot timer, and latch the request.
+        TNetSupervisorState State = MakeState();
+
+        for (unsigned nSecond = 0; nSecond < BootRetryAfter; ++nSecond)
+                CHECK(NetSupervisorUpdate(&State, false, nSecond * HZ, HZ) == TNetSupervisorAction::None);
+
+        CHECK(NetSupervisorUpdate(&State, false, BootRetryAfter * HZ, HZ)
+              == TNetSupervisorAction::Restart);
+
+        // One request per boot, whatever the caller does with it afterwards.
+        CHECK(NetSupervisorUpdate(&State, false, (BootRetryAfter + 1) * HZ, HZ)
+              == TNetSupervisorAction::None);
+        CHECK(NetSupervisorUpdate(&State, false, 600 * HZ, HZ) == TNetSupervisorAction::None);
+
+        // A boot retry is not an outage: the drop and outage counters must stay at
+        // zero or the next reader would attribute it to a link that had been up.
+        CHECK(State.nDrops == 0);
+        CHECK(State.nDownSeconds == 0);
+}
+
+TEST(SupervisorStopsRetryingABootAfterTheCap)
+{
+        // Three restarts that all ended in the same place mean the access point is
+        // not there; the fourth boot waits quietly instead of rebooting again.
+        TNetSupervisorState State = MakeState(0);
+        CHECK(NetSupervisorUpdate(&State, false, 600 * HZ, HZ) == TNetSupervisorAction::None);
+
+        State = MakeState(1);
+        CHECK(NetSupervisorUpdate(&State, false, BootRetryAfter * HZ, HZ)
+              == TNetSupervisorAction::Restart);
+}
+
+TEST(SupervisorBootRetryNeverFiresOnceALinkWasUp)
+{
+        // A network that was up and then fell is handled by the outage timer, not by
+        // the boot timer: the two windows must not overlap.
+        TNetSupervisorState State = MakeState();
+        NetSupervisorUpdate(&State, true, 5 * HZ, HZ);
+        NetSupervisorUpdate(&State, false, 6 * HZ, HZ);
+
+        CHECK(NetSupervisorUpdate(&State, false, BootRetryAfter * HZ, HZ)
+              == TNetSupervisorAction::None);
+        CHECK(State.bBootRetryIssued == false);
+        CHECK(State.nDrops == 1);
+}
+
+TEST(SupervisorBootRetryIsDisabledByAZeroDelay)
+{
+        TNetSupervisorState State;
+        NetSupervisorInit(&State, RestartAfter, 0, BootRetriesMax);
+
+        for (unsigned nSecond = 0; nSecond <= 600; ++nSecond)
+                CHECK(NetSupervisorUpdate(&State, false, nSecond * HZ, HZ) == TNetSupervisorAction::None);
 }
 
 TEST(SupervisorDoesNotCountTheFirstLeaseAsARecovery)

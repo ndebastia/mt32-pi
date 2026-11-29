@@ -54,6 +54,7 @@ struct TNetSupervisorState
 	bool bSeenUp;			// the network has been up at least once this boot
 	bool bRestartIssued;		// a restart was already requested for this outage
 	bool bDown;			// an outage is being timed (tick 0 is a legal edge)
+	bool bBootRetryIssued;		// the boot retry already fired this boot
 	unsigned nDrops;		// up -> down transitions
 	unsigned nRecoveries;		// down -> up transitions
 	unsigned nDownSeconds;		// length of the current outage, 0 while up
@@ -62,10 +63,21 @@ struct TNetSupervisorState
 
 	// Policy: how long an outage may last before the SoC is restarted.
 	unsigned nRestartAfterSeconds;
+
+	// Policy: a boot whose link never comes up is retried, because the field
+	// failure is "first boot has no network, a second reboot fixes it". The
+	// retries are counted across boots by the caller and capped, so a genuinely
+	// absent access point costs a bounded number of restarts and then silence.
+	unsigned nBootRetryAfterSeconds;	// 0 disables the boot retry
+	unsigned nBootRetriesLeft;
 };
 
 /// \brief Reset the state to "never been up", with the given outage tolerance
-void NetSupervisorInit (TNetSupervisorState *pState, unsigned nRestartAfterSeconds);
+/// \param nRestartAfterSeconds Outage tolerated after a link that had been up
+/// \param nBootRetryAfterSeconds Boot with no link tolerated before a retry (0 = never)
+/// \param nBootRetriesLeft Restarts still allowed for boot retries (persisted by the caller)
+void NetSupervisorInit (TNetSupervisorState *pState, unsigned nRestartAfterSeconds,
+			unsigned nBootRetryAfterSeconds, unsigned nBootRetriesLeft);
 
 /// \brief Feed one sample
 /// \param bUp TRUE when every network layer reports up (radio, supplicant, lease)

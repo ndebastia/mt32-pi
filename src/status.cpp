@@ -74,7 +74,9 @@ CSystemStatus::CSystemStatus()
        m_nNetDownNowSeconds(0),
 	   m_nUptimeSeconds(0),
 	   m_nNetRestartAfterSeconds(0),
-	   m_NetLastRestart{"none"}
+       m_NetLastRestart{"none"},
+       m_nNetBootRetries(0),
+       m_NetPrevBoot{"none"}
 {
 }
 
@@ -237,19 +239,29 @@ void CSystemStatus::SetNetwork(bool bReady, const char* pIPAddress, bool bDevice
 	m_Lock.Release();
 }
 
-void CSystemStatus::SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart)
+void CSystemStatus::SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart,
+                                        unsigned nBootRetries, const char* pPrevBoot)
 {
-	m_Lock.Acquire();
+        m_Lock.Acquire();
 
-	m_nNetRestartAfterSeconds = nRestartAfterSeconds;
+        m_nNetRestartAfterSeconds = nRestartAfterSeconds;
+        m_nNetBootRetries = nBootRetries;
 
-	if (pLastRestart && pLastRestart[0] != '\0')
-	{
-		strncpy(m_NetLastRestart, pLastRestart, sizeof(m_NetLastRestart) - 1);
-		m_NetLastRestart[sizeof(m_NetLastRestart) - 1] = '\0';
-	}
-	else
-		strncpy(m_NetLastRestart, "none", sizeof(m_NetLastRestart) - 1);
+        if (pLastRestart && pLastRestart[0] != '\0')
+        {
+                strncpy(m_NetLastRestart, pLastRestart, sizeof(m_NetLastRestart) - 1);
+                m_NetLastRestart[sizeof(m_NetLastRestart) - 1] = '\0';
+        }
+        else
+                strncpy(m_NetLastRestart, "none", sizeof(m_NetLastRestart) - 1);
+
+        if (pPrevBoot && pPrevBoot[0] != '\0')
+        {
+                strncpy(m_NetPrevBoot, pPrevBoot, sizeof(m_NetPrevBoot) - 1);
+                m_NetPrevBoot[sizeof(m_NetPrevBoot) - 1] = '\0';
+        }
+        else
+                strncpy(m_NetPrevBoot, "none", sizeof(m_NetPrevBoot) - 1);
 
 	m_Lock.Release();
 }
@@ -319,7 +331,9 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"net_down_s=%u\n"
 		"net_down_now_s=%u\n"
 		"net_restart_after_s=%u\n"
-		"net_last_restart=%s\n",
+		"net_last_restart=%s\n"
+		"net_boot_retries=%u\n"
+		"net_prev_boot=%s\n",
 		m_Version,
 		m_nUptimeSeconds,
 		m_OutputDevice,
@@ -378,8 +392,9 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
                 m_nNetDownSeconds,
                 m_nNetDownNowSeconds,
                 m_nNetRestartAfterSeconds,
-                m_NetLastRestart);
-
+		m_NetLastRestart,
+		m_nNetBootRetries,
+		m_NetPrevBoot);
 	m_Lock.Release();
 
 	if (nLength <= 0)

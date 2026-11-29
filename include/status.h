@@ -70,7 +70,8 @@ public:
         // Why the supervisor is about to restart the SoC, and why it restarted it
         // last time. The marker survives the restart on the SD card, so a Pi that
         // rebooted on its own is never anonymous.
-        void SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart);
+        void SetNetworkSupervisor(unsigned nRestartAfterSeconds, const char* pLastRestart,
+                                  unsigned nBootRetries, const char* pPrevBoot);
 
 	// Audio path health: DMA callback count, stalls and recoveries, plus the raw
 	// PCM/PLLD/DMA registers. A silent I2S device with a full queue has no other
@@ -159,6 +160,8 @@ private:
         unsigned m_nUptimeSeconds GUARDED_BY(m_Lock);
         unsigned m_nNetRestartAfterSeconds GUARDED_BY(m_Lock);
         char m_NetLastRestart[64] GUARDED_BY(m_Lock);
+        unsigned m_nNetBootRetries GUARDED_BY(m_Lock);
+        char m_NetPrevBoot[80] GUARDED_BY(m_Lock);
 };
 
 CSystemStatus* SystemStatus();
