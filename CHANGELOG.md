@@ -44,9 +44,9 @@ matters here because SysEx arrives from MIDI inputs and is parsed on the main ta
 - `hdmi_blanking=2` is no longer set in the MiSTer profile; it can disturb the PLLD clock used by I2S.
 - The MiSTer link now announces the Pi's state once a second while no valid status has been read, so a
 link that comes up read-first can still latch "mt32-pi present" on the core side.
-- `mister = on` forces the left-justified 24-in-32 I2S layout the FPGA receiver needs, and warns at boot when
-the rest of the configuration cannot work: audio not on I2S, `i2c_baud_rate` above the measured 100 kHz, or a
-display whose page writes the core cannot reassemble into the on-screen mirror.
+- `mister = on` now only WARNS about I2S blockers (audio not on I2S, `i2c_baud_rate` above the measured
+100 kHz, or a display whose page writes the core cannot reassemble). The layout itself is not rewritten:
+the packing lives in the code (S303).
 - The first MiSTer poll after connection records the state just reported to the core, so the next poll handles
 a real OSD request instead of spending a cycle re-synchronising.
 
@@ -65,7 +65,13 @@ a real OSD request instead of spending a cycle re-synchronising.
   24-bit sample belongs in the top of a 32-bit slot; the right-justified 24-in-32 word the reverted code
   produced sent eight leading zero bits, which reached the MiSTer core (it keeps the first 16 bits of a
   slot) about 48 dB down. The conversion is now `f * (2^23 - 1) * 256` with a clamp, applied to I2S
-  only, and gated by `test_system_mister`.
+  only, and gated by `test_system_mister`. *(Superseded 2026-11-28 by the S303 duplicated packing below.)*
+- *(REVOKED 2026-11-29)* **S303 carried the 16-bit sample in BOTH halves of the slot.** It diverged
+  from upstream, and the original v0.18.0 image works with stock MiSTer cores (ao486 included) on the
+  same cable while the duplicated word did not. The emission is byte-identical to upstream again:
+  `s32 = round(f * (2^23 - 1))`, right-justified in the slot, sent verbatim. The corresponding
+  S306 receiver change (publish on the WS change edge) is revoked too: the capture mechanics are the
+  stock ones (S308); only the Word-Select election and the S307 safeties remain fork-specific.
 - The OLED mirror no longer delays the first frame after boot: a tick of 0 could not be told apart from
   "never sent", so the rate limiter suppressed the initial paint of the core's on-screen display.
 - The retired `[audio] i2s_shift8` option is gone from the configuration and from both shipped cards; it

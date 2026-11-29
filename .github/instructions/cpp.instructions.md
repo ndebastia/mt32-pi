@@ -71,9 +71,11 @@ event stream — `TimerEventStreamBitForPeriod(4)` on audio, `(600)` on UI. Do n
 ## Sound output
 
 Audio is signed 24-bit in 3-byte samples, written with overlapping 32-bit stores (one spare byte), and I²S uses
-`SoundFormatSigned24_32`. `i2s_shift8` left-justifies the sample for the MiSTer core; it is forced on while
-`mister = on` because the FPGA keeps only the first 16 bits of each slot. Read the existing conversion in
-`CMT32Pi::AudioTask` before changing any of it.
+`SoundFormatSigned24_32`. The I2S word is EXACTLY the upstream one — `s32 = round(f * (2^23 - 1))`,
+right-justified in the 32-bit slot, sent verbatim (same write/HW SoundFormat => memcpy). Do not add packing
+shifts or duplications: S303 (duplicated 16-bit halves) and the S306 receiver were REVOKED in 2026-11-29
+because the original image works with stock MiSTer cores on the same cable and ours did not. Read
+`ToSample()` in `CMT32Pi::AudioTask` before changing any of it.
 
 ## Adding a translation unit
 

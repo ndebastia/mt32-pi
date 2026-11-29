@@ -144,30 +144,19 @@ constexpr float Sample24BitMax = (1 << 23) - 1;   // largest signed 24-bit value
 // pas à l'oreille sur un silence (tout est nul) et ne dépend pas du câblage :
 // il ne restait donc que le format à corriger, et il se corrige ici.
 //
-// Écrire l'échantillon 16 bits dans les DEUX moitiés rend le transport
-// insensible au décalage que le récepteur applique : qu'il prenne les 16 bits
-// de tête ou les 16 bits de queue, il lit la même valeur.  C'est strictement
-// supérieur au justifié-à-gauche quand la fenêtre n'est pas prouvée, et
-// identique quand elle l'est.  Les 24 bits de résolution ne sont pas perdus
-// pour autant : le récepteur n'en consomme que 16 depuis toujours.
-static inline s32 ToSample(float f, bool bI2S)
+/* RÉVOQUÉ — S303 (2026-11-28, révoqué le 2026-11-29).
+ *
+ * Le mot 16 bits dupliqué dans les deux moitiés du slot n'est pas ce qu'émet
+ * l'amont, et l'image d'origine (`v0.18.0`) fonctionne sur le même câble avec
+ * le même core ao486 stock (fait opérateur).  La seule émission compatible par
+ * construction avec tous les récepteurs MiSTer est donc EXACTEMENT celle de
+ * l'amont : `s32 = round(f * (2^23 - 1))`, mot 24 bits justifié à droite dans
+ * le slot de 32 bits, envoyé VERBATIM par `CSoundBaseDevice` (même
+ * `SoundFormat` en écriture qu'en matériel => memcpy, aucune conversion).
+ * Toute divergence de packing est un conflit potentiel avec un récepteur
+ * stock : ne pas la réintroduire sans preuve matérielle. */
+static inline s32 ToSample(float f)
 {
-	if (bI2S)
-	{
-		if (f > 1.0f)
-			f = 1.0f;
-		else if (f < -1.0f)
-			f = -1.0f;
-
-		/* Le motif 16 bits est dupliqué SANS décaler une valeur signée :
-		 * `negative << 16` est un comportement indéfini en C++ (UBSan le refuse,
-		 * et l'ARM n'a pas à en garantir le résultat).  On compose donc le mot
-		 * à partir du motif NON signé puis on le réinterprète en complément à
-		 * deux, ce que `CSoundBaseDevice` transmet verbatim. */
-		const u32 nBits = static_cast<u16>(static_cast<s16>(f * 32767.0f));
-		return static_cast<s32>((nBits << 16) | nBits);
-	}
-
 	return static_cast<s32>(f * Sample24BitMax);
 }
 
@@ -1350,8 +1339,8 @@ void CMT32Pi::AudioTask()
 			{
 				s32* const pLeftSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
 				s32* const pRightSample = reinterpret_cast<s32*>(IntBuffer + (i + 1) * nBytesPerSample);
-*pLeftSample = ToSample(FloatBuffer[i + 1], bI2S);
-							*pRightSample = ToSample(FloatBuffer[i], bI2S);
+*pLeftSample = ToSample(FloatBuffer[i + 1]);
+							*pRightSample = ToSample(FloatBuffer[i]);
 
 				const float fLeft = std::fabs(FloatBuffer[i + 1]);
 				const float fRight = std::fabs(FloatBuffer[i]);
@@ -1367,7 +1356,7 @@ void CMT32Pi::AudioTask()
 			for (size_t i = 0; i < nFrames * nChannels; ++i)
 			{
 				s32* const pSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
-				*pSample = ToSample(FloatBuffer[i], bI2S);
+				*pSample = ToSample(FloatBuffer[i]);
 
 				const float fSample = std::fabs(FloatBuffer[i]);
 				if (fSample > fPeak)

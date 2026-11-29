@@ -111,9 +111,10 @@ still pending on the maintainer's Pi 3A+.
 ## MiSTer integration
 
 - The 3-byte I2C status structure is validated: unknown synth values are
-  ignored, and ROM set 3 (the RTL's fourth two-bit combination, which MiSTer
-  Main displays as `Unknown` and never requests) is rejected. The enum's
-  `any`/`all` are selection strategies on this side, not wire values.
+  ignored, and ROM sets 0-4 are accepted (S270; upstream cores drive 0-2 and
+  display 3 as `Unknown`, the Minimig fork drives 0-4 — a compatible
+  superset). The enum's `any`/`all` are selection strategies on this side, not
+  wire values.
 - Changes must be seen twice in a row before being applied, so a single noisy read
   cannot switch a synth or a ROM set. The `Mute` command is acted on immediately
   (reset hanging notes must not wait).
@@ -137,8 +138,10 @@ still pending on the maintainer's Pi 3A+.
   With `mister = on` the whole frame is sent instead (see below), and a display
   type that cannot provide whole frames (SH1106, HD44780) only gets a boot
   warning, because its page writes cannot be reassembled by the core.
-- `mister = on` now forces the left-justified 24-in-32 I2S layout and warns at
-  boot when `output_device` is not `i2s` or `i2c_baud_rate` is above 100 kHz.
+- `mister = on` now only WARNS: it no longer rewrites the audio layout
+  (the `i2s_shift8` option is retired, S303 moved the packing into the code),
+  and it reports at boot when `output_device` is not `i2s`, `i2c_baud_rate`
+  is above 100 kHz, or the display cannot provide whole frames.
 - The boot I2C inventory probes with an address-only write instead of a
   one-byte read, so it never reads `0x3c` while the core snoops that address.
 
@@ -238,8 +241,13 @@ peripheral or the DMA stopped.
 **The sample packing was not the cause of that silence.**  A right-justified 24-in-32 word does reach the core
 about 48 dB down — it keeps the first 16 bits of the slot — and that had to be fixed as well, but the
 `i2s_shift8` experiment was measured on a build whose clock had already stopped, so its verdict was worthless.
-The packing now lives in the code, for I2S only: `f * (2^23 - 1) * 256`, clamped to full scale, which is the
-left-justified layout I2S defines and the layout `test_system_mister` gates.
+**S303 is REVOKED (2026-11-29).** The duplicated-16-bit packing it introduced
+is not what the original image emits, and the original image works on the same
+cable with a stock ao486 core. The emission is therefore byte-identical to
+upstream again: `s32 = round(f * (2^23 - 1))`, a 24-bit word right-justified in
+the 32-bit slot, sent verbatim (same write/HW SoundFormat => memcpy). The
+Minimig bench no longer asserts a private window model; it instantiates the
+stock receiver and requires bit-identical output (A2).
 
 ## Network supervision (measured 2026-11-28)
 
@@ -378,11 +386,17 @@ PIM32_MT32_ROMS=/path/to/roms ctest --test-dir build-host-asan -L roms
 Status on this branch:
 
 - `make BOARD=pi3-64`: passes (kernel8.img built).
-- Host ASan/UBSan suite: 16/16 pass.
-- Host TSan suite: 16/16 pass.
-- MT-32 ROM tests with the maintainer's ROM folder: 4/4 pass.
-- Hardware tests on the Pi 3A+/MiSTer: pending; see
-  `docs/SD-CARD-3A-MISTER.md` for the card update procedure.
+- Host suites: 22 tests registered (see `tests/host/README.md`); the three
+  documented bugs (`test_midiparser_tunerequest`, `test_config_ip_defaults`,
+  `test_midimonitor_note127`) are expected failures until fixed, the race
+  tests expect TSan reports, four ROM tests need `PIM32_MT32_ROMS`.
+- Hardware, measured 2026-11-28/29 on the Pi 3A+: the synthesizer renders
+  under MiSTer Menu, Minimig and **ao486 stock** (game music: `midi_messages`
+  growing, `audio_peak_permille` 205-262‰, `audio_dropped=0`,
+  `audio_stalls=0`), PWM output audible on the Pi jack. The I²S capture is a
+  core-side matter: see `docs/MISTER-PROTOCOL.md` (wire contract and cable
+  variants).
+- The 1.2 GHz eco clock is still not A/B-validated on hardware.
 
 ## Build options and profiles
 

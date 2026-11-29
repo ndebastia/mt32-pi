@@ -106,8 +106,10 @@ make mrproper                      # reverse patches, wipe build-munt/build-flui
 ## Git, pull requests, releases
 
 - Branch from `main`, one pull request per change, **one dependency upgrade per commit**.
-- `pim32` (`macroexp/mt32-pi`) is the project repository; `origin` is a personal fork, `upstream` is
-  `dwhinham/mt32-pi`. Open PRs against `macroexp/mt32-pi`.
+- `pim32` (`macroexp/mt32-pi`) is the project repository. **The local remote
+  names are NOT the convention**: on this checkout `origin` points at
+  `dwhinham/mt32-pi` and `upstream` at `ndebastia/mt32-pi` — run `git remote -v`
+  before pushing, and open PRs against `macroexp/mt32-pi`.
 - Commit subjects are `Area: imperative summary`, sentence case, no Conventional-Commits prefix (the few
   `fix(scope):` messages are cherry-picks from `metaneutrons/mt32-pi`). Bodies explain cause and evidence, wrap at
   ~75 columns, and cite the PR/bug/audit id. AI commits carry a `Co-Authored-By:` trailer.
@@ -147,12 +149,21 @@ release zip on tags). Actions are pinned to tags. `dependabot.yml` only tracks G
 - `m_pCurrentSynth` is a plain pointer swapped on core 0 while cores 1 and 2 read it; the switch may overlap one
   rendered chunk. Host tests C3-C7 record the resulting races — do not add new readers.
 - `munt-ab-work/` and `compiler-ab-work/` are **not** gitignored.
-- `docs/SD-CARD-3A-MISTER.md` is a runbook for one specific card (it sets 400 kHz); it does not override the
-  measured 100 kHz. `docs/MISTER-PROTOCOL.md` is the change map — its version+CRC extension is proposed, not
-  implemented.
-- `i2s_shift8` is forced on while `mister = on`. The RTL latch (`i2s_proc` keeps the first 16 bits of
-each slot) is established; the amplitude on a working hardware link is still unconfirmed, so do not present
-it as the fix for a silent link without evidence.
+- `docs/SD-CARD-3A-MISTER.md` is a runbook for one specific card; it sets
+  **100 kHz** (the measured-reliable rate), and it does not override that.
+  `docs/MISTER-PROTOCOL.md` is the change map — its version+CRC extension is
+  proposed, not implemented — and since 2026-11-29 it also freezes the **I²S
+  wire contract** (32-bit slots, 1-bit Philips delay, 16-bit sample duplicated
+  in both halves, WS polarity, 100 kHz, OLED whole-frame rules).
+- `i2s_shift8` is **retired** (2026-11-27), and **S303's duplicated-16-bit
+  packing is revoked** (2026-11-29): the I2S word must stay byte-identical to
+  upstream (`s32 = round(f * (2^23 - 1))`, right-justified, sent verbatim).
+  The original v0.18.0 image works with stock MiSTer cores (ao486 included)
+  on this cable; any packing change is a conflict risk. S306's
+  publish-on-change receiver is also revoked — the capture mechanics are the
+  stock ones (S308); only the WS election and the S307 safeties (silence until
+  lock, BCLK timeout) diverge. The bench instantiates the stock receiver and
+  requires bit-identical output (A2).
 - `mt32-pi-nuked` (evaluated 2026-11) adds Nuked-SC55 and Nuked-MT32 backends but targets the Pi 4 with an older
   dependency set; nothing in it is worth cherry-picking for the Pi 3A+.
 

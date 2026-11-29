@@ -84,14 +84,25 @@ TEST(SystemMisterEndToEnd)
 	CHECK(nBytes >= 8);
 	CHECK_EQ(nBytes % 8, 0u);
 
-	// Every slot must be left-justified: the top 16 bits (what the FPGA
-	// latches) carry the signal, not the sign extension. A right-justified
-	// sample would give |word| <= 255 here, roughly 48 dB down.
+	// The emitted word must be the UPSTREAM one, verbatim: a 24-bit sample
+	// right-justified in the 32-bit slot, sign-extended above bit 23.
+	// S303 (duplicated 16-bit halves) and S306 (publish-on-change) were
+	// revoked 2026-11-29: the original image works with stock MiSTer cores
+	// (ao486 included) on this cable, so any repacking is a compatibility
+	// risk.  Do not re-add a "top 16 bits carry the signal" assertion here:
+	// the capture window belongs to the core, and the Minimig bench gates
+	// it bit-identically against the stock receiver (A2).
 	s32 nMaxWord = 0;
 	for (size_t i = 0; i + 4 <= nBytes; i += 4)
 	{
-		const s16 nWord = static_cast<s16>(MisterI2SWord(Chunk.data() + i));
-		const s32 nAbs = nWord < 0 ? -static_cast<s32>(nWord) : nWord;
+		const u32 nPacked = static_cast<u32>(Chunk[i])
+		                  | (static_cast<u32>(Chunk[i + 1]) << 8)
+		                  | (static_cast<u32>(Chunk[i + 2]) << 16)
+		                  | (static_cast<u32>(Chunk[i + 3]) << 24);
+		const s32 nRaw = static_cast<s32>(nPacked);
+		const s32 n24  = static_cast<s32>(nPacked << 8) >> 8;  // low 24 bits, sign-extended
+		CHECK_EQ(nRaw >> 24, n24 >> 23);      // top byte = sign extension
+		const s32 nAbs = n24 < 0 ? -n24 : n24;
 		if (nAbs > nMaxWord)
 			nMaxWord = nAbs;
 	}
