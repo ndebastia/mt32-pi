@@ -96,6 +96,22 @@ constexpr float Sample24BitMax = (1 << 23) - 1;   // largest signed 24-bit value
 // the head of the slot about 48 dB down — which is exactly what the MiSTer core
 // does (`i2s_proc` keeps the first 16 bits of the slot). The clamp is required
 // because the shifted scale reaches 2^31 at full scale and a dense mix exceeds it.
+// S303 (2026-11-28) — LE MÊME ÉCHANTILLON DANS LES DEUX MOITIÉS DU MOT.
+//
+// `CI2SSoundBaseDevice` transmet 32 bits par créneau et le récepteur FPGA n'en
+// garde que SEIZE, ceux qui suivent le front de Word Select.  Terrain du
+// 2026-11-28 : le son sort mais c'est du bruit dont la PUISSANCE SUIT
+// L'ENVELOPPE de la note — la signature exacte d'une fenêtre de 16 bits qui ne
+// couvre pas les 16 bits de tête du mot.  Un décalage de fenêtre ne se voit
+// pas à l'oreille sur un silence (tout est nul) et ne dépend pas du câblage :
+// il ne restait donc que le format à corriger, et il se corrige ici.
+//
+// Écrire l'échantillon 16 bits dans les DEUX moitiés rend le transport
+// insensible au décalage que le récepteur applique : qu'il prenne les 16 bits
+// de tête ou les 16 bits de queue, il lit la même valeur.  C'est strictement
+// supérieur au justifié-à-gauche quand la fenêtre n'est pas prouvée, et
+// identique quand elle l'est.  Les 24 bits de résolution ne sont pas perdus
+// pour autant : le récepteur n'en consomme que 16 depuis toujours.
 static inline s32 ToSample(float f, bool bI2S)
 {
 	if (bI2S)
@@ -105,7 +121,13 @@ static inline s32 ToSample(float f, bool bI2S)
 		else if (f < -1.0f)
 			f = -1.0f;
 
-		return static_cast<s32>(f * (Sample24BitMax * 256.0f));
+		/* Le motif 16 bits est dupliqué SANS décaler une valeur signée :
+		 * `negative << 16` est un comportement indéfini en C++ (UBSan le refuse,
+		 * et l'ARM n'a pas à en garantir le résultat).  On compose donc le mot
+		 * à partir du motif NON signé puis on le réinterprète en complément à
+		 * deux, ce que `CSoundBaseDevice` transmet verbatim. */
+		const u32 nBits = static_cast<u16>(static_cast<s16>(f * 32767.0f));
+		return static_cast<s32>((nBits << 16) | nBits);
 	}
 
 	return static_cast<s32>(f * Sample24BitMax);
