@@ -258,10 +258,12 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_nPcmMode(0),
 	  m_nPllDCtl(0),
 	  m_nDmaActive(0),
+	  m_nDmaSeen(0),
 	  m_nDmaError(0),
 	  m_nGpioSel1(0),
 	  m_nAudioStallLogTime(0),
 	  m_nStatusUpdateTime(0),
+	  m_nAudioKickTicks(0),
 	  m_nPowerUpdateTime(0),
 	  m_nAudioRenderCount(0),
 	  m_nAudioSleepCount(0),
@@ -814,6 +816,13 @@ void CMT32Pi::MainTask()
 
 	LOGNOTE("Main task on Core 0 starting up");
 
+#if defined(WFE_SLEEP) && AARCH == 64
+	// MIDI, USB and UART ingress are interrupt-driven and wake WFE at once;
+	// this tick only bounds the idle poll of the software paths. ~0.43 ms on
+	// the 19.2 MHz generic counter stays below one MIDI byte time (320 us).
+	EnableTimerEventStream(TimerEventStreamBitForPeriod(250));
+#endif
+
 	Awaken();
 
 	while (m_bRunning)
@@ -846,6 +855,19 @@ void CMT32Pi::MainTask()
 		ProcessEventQueue();
 
 		const unsigned int nTicks = m_pTimer->GetTicks();
+
+#if defined(WFE_SLEEP) && AARCH == 64
+		// Deterministic audio wake floor. The audio core sleeps in WFE with no
+		// timer of its own: the DMA callback wakes it on the exact chunk
+		// boundary, and this 1 ms event guarantees progress even if that
+		// callback is lost. 1 ms << one 5.33 ms chunk.
+		const unsigned nAudioKickTicks = CTimer::GetClockTicks();
+		if ((nAudioKickTicks - m_nAudioKickTicks) >= 1000u)
+		{
+			m_nAudioKickTicks = nAudioKickTicks;
+			SendEvent();
+		}
+#endif
 
 		// Update activity LED
 		if (m_bLEDOn && (nTicks - m_nLEDOnTime) >= MSEC2HZ(LEDTimeoutMillis))
@@ -919,6 +941,7 @@ void CMT32Pi::MainTask()
 						   nQueuePercent, nRenderCalls - m_nLastAudioRenderCount,
 						   nSleepCalls - m_nLastAudioSleepCount, m_nAudioDropped,
 						   m_nMIDIMessages, nPeak);
+			SystemStatus()->SetPowerEvents(GetUnderVoltageEvents(), GetThrottleEvents());
 
 			// The raw I2S/DMA state is the only witness of a stopped bit clock;
 			// read it on this tick so a healthy baseline is captured too.
@@ -982,6 +1005,12 @@ void CMT32Pi::MainTask()
 
 		// Allow other tasks to run
 		pScheduler->Yield();
+
+#if defined(WFE_SLEEP) && AARCH == 64
+		// Sleep until the next interrupt or timer event instead of spinning.
+		// An interrupt (UART, USB, DMA, scheduler) returns immediately.
+		WaitForEvent();
+#endif
 	}
 
 
@@ -1042,11 +1071,8 @@ void CMT32Pi::UITask()
 			m_nPowerUpdateTime = nTicks;
 		}
 
-		// Probe the shared I2C bus once a second, whether or not the MiSTer
-		// interface is enabled. This is the only measurement that answers "is
-		// there a slave at all": a negative result means the device never
-		// acknowledged the address, a positive one means it did (and then the
-		// bytes it returned are what matters).
+		// Probe the shared I2C bus once a second when the MiSTer interface is
+		// disabled; otherwise reuse the control link's three-byte read result.
 		if ((nTicks - m_nProbeTime) >= Utility::MillisToTicks(1000u))
 		{
 			constexpr u8 ProbeLCDAddress = 0x3C;
@@ -1061,8 +1087,10 @@ void CMT32Pi::UITask()
 			const int nLcdProbe = bMisterEnabled
 				? -1
 				: m_pI2CMaster->Read(ProbeLCDAddress, &ProbeByte, 1);
-			SystemStatus()->SetI2CProbe(nLcdProbe,
-			                            m_pI2CMaster->Read(ProbeMisterAddress, &ProbeByte, 1));
+			const int nMisterProbe = bMisterEnabled
+				? m_MisterControl.GetLastReadResult()
+				: m_pI2CMaster->Read(ProbeMisterAddress, &ProbeByte, 1);
+			SystemStatus()->SetI2CProbe(nLcdProbe, nMisterProbe);
 			m_nProbeTime = nTicks;
 		}
 
@@ -1097,6 +1125,10 @@ void CMT32Pi::UITask()
 							  m_MisterControl.GetWrites());
 				SystemStatus()->SetMisterResults(m_MisterControl.GetLastReadResult(),
 								 m_MisterControl.GetLastWriteResult());
+				const TMisterStatus& Failed = m_MisterControl.GetLastFailedReadStatus();
+				SystemStatus()->SetMisterReadFailure(m_MisterControl.GetLastFailedReadResult(),
+								     static_cast<u8>(Failed.Synth),
+								     Failed.MT32ROMSet, Failed.SoundFontIndex);
 				m_nMisterStatusTime = nTicks;
 			}
 
@@ -1142,8 +1174,13 @@ void CMT32Pi::ReadI2SHardwareState()
 			nError |= 1u << nChannel;
 	}
 
+	// Report errors only for channels this firmware has actually seen running.
+	// An unallocated channel's CS register can carry a stale ERROR bit (channel
+	// 15 read 0x8000 on the Pi 3A+, while the sound device ran on 11), and a
+	// diagnostic that cannot be cleared is worse than no diagnostic at all.
+	m_nDmaSeen |= nActive;
 	m_nDmaActive = nActive;
-	m_nDmaError = nError;
+	m_nDmaError = nError & m_nDmaSeen;
 #endif
 }
 
@@ -1240,9 +1277,11 @@ void CMT32Pi::AudioTask()
 	s8 IntBuffer[nQueueSizeFrames * nBytesPerFrame + (bI2S ? 0 : 1)];
 
 #if defined(WFE_SLEEP) && AARCH == 64
-	// Wake well below one sample period at 48 kHz (20.8 us): waiting must not
-	// add meaningful jitter to the moment a chunk is rendered.
-	EnableTimerEventStream(TimerEventStreamBitForPeriod(4));
+	// The audio core has NO timer of its own. The DMA need-data callback is
+	// the exact wake; the main task sends a 1 ms event as a deterministic
+	// floor, so a lost callback can never leave this core asleep. Removing
+	// the per-core timer also removes the generic-timer event rate from the
+	// power budget and makes the wake sequence predictable.
 #endif
 
 	// Set once the queue has stayed full long enough to mean the DMA stopped

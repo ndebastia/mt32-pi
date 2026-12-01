@@ -41,6 +41,8 @@ CMisterControl::CMisterControl(CI2CMaster* pI2CMaster, TEventQueue& EventQueue)
 	  m_nWrites(0),
 	  m_nLastReadResult(-999),
 	  m_nLastWriteResult(-999),
+	  m_nLastFailedReadResult(-999),
+	  m_LastFailedReadStatus{TMisterSynth::Unknown, 0xFF, 0xFF},
 
 	  // Debounce state. These were dropped from the member-initialiser list in a
 	  // revision of this change; an indeterminate m_nConsecutiveErrors would
@@ -95,7 +97,7 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 	}
 
 	// Read current status from MiSTer
-	TMisterStatus MisterStatus;
+	TMisterStatus MisterStatus{TMisterSynth::Unknown, 0xFF, 0xFF};
 	const int nReadResult = m_pI2CMaster->Read(MisterI2CAddress, &MisterStatus, sizeof(MisterStatus));
 
 	// Keep the raw bytes even when they are rejected: an acknowledged read that
@@ -108,6 +110,8 @@ void CMisterControl::Update(const TMisterStatus& SystemStatus)
 	if (nReadResult < 0 || !IsValidStatus(MisterStatus))
 	{
 		++m_nReadErrors;
+		m_nLastFailedReadResult = nReadResult;
+		m_LastFailedReadStatus = MisterStatus;
 
 		// Announce ourselves once a second while the link is down. This is NOT
 		// what makes the link visible: every FPGA core latches "mt32-pi

@@ -40,7 +40,7 @@ Rules kept from pim-32:
 
 | Change | Where | Effect |
 | --- | --- | --- |
-| Sleep UI and audio cores with the ARM generic timer event stream | `src/mt32pi.cpp` (`TimerEventStreamBitForPeriod`, `WaitForEvent`) | Cores 1 and 2 no longer spin at 100 %. The audio core wakes below one sample period; the UI core wakes sub-millisecond and still refreshes at 31.25 Hz. Build option `WFE_SLEEP` (default 0 since 2026-11-28, see the build-options section) allows A/B testing. |
+| Sleep audio, main and UI cores with WFE | `src/mt32pi.cpp` (`WaitForEvent`, `SendEvent`) | No core spins at 100 %. The audio core has no timer: the DMA callback is the exact wake and the main core sends a 1 ms event as a floor. The main core waits ~0.43 ms per tick; the UI core stays at 600 µs. Build option `WFE_SLEEP` (default 1 since 2026-11-30, see the build-options section) allows A/B testing. |
 | Event-driven audio refill | `CMT32Pi::SoundNeedDataHandler`, `m_bAudioDataNeeded` | The DMA callback wakes the audio core with `SendEvent()` when the queue needs data; the core waits in WFE instead of polling. |
 | Firmware throttle polling rate-limited | `src/power.cpp` (`ThrottledStatusInterval`) | The `PROPTAG_GET_THROTTLED` mailbox call runs every 4 s on Pi 3/4 (1 s on Pi 5 for the fan) instead of every main-loop iteration. |
 | USB plug-and-play rate-limited | `src/mt32pi.cpp` (`m_nLastUSBUpdateTime`) | The USB tree walk runs at most four times per second, not at spin rate. Hotplug detection stays below 250 ms. |
@@ -152,10 +152,19 @@ It is the reference for diagnosing a link that "does not work".
 
 | Status fields | Meaning |
 | --- | --- |
-| `i2c_probe_3c` positive, `i2c_probe_45` = -2 | The Pi's I2C host works (the display answers), nothing acknowledges `0x45`, so the FPGA is not answering at all |
-| `mister_status=0x00,0xfe,0xfe`, `mister_writes` growing | The slave acknowledges, but the payload is corrupted: `IsValidStatus()` rejects it and the link never becomes active |
-| `mister_status=0xa1,0x00,0x00`, `mister_active=yes` | Clean link: MT-32 mode, ROM set 0, SoundFont 0 |
-| `midi_messages` growing | The user-port UART reaches the Pi, so the `D-` conductor is good |
+| `i2c_probe_3c` positive, `i2c_probe_45` = -2 | The display answered but the read at `0x45` failed; check the bus and FPGA |
+| `mister_failed_read_result=3`, `mister_failed_status=0x00,0xfe,0xfe` | Three bytes were read but rejected as an invalid status |
+| `mister_status=0xa1,0x00,0x00`, `mister_active=yes` | The latest snapshot reports MT-32 mode, ROM set 0 and SoundFont 0; check `mister_read_errors` for intermittent failures |
+| `midi_messages` growing | MIDI reached the Pi; this counter includes network and other inputs, not only the user-port UART |
+
+When MiSTer control is enabled, `i2c_probe_45` now reports the result of its
+latest three-byte control read instead of sending a separate one-byte read.
+On 2026-12-01 an I2C RTL bench reproduced corruption of the next read after a
+one-byte probe (`0a fe fe`); the field trace captured `00 fe fe` at roughly one
+error per second. After deploying the removal, the same setup recorded zero
+read errors over 973 seconds while the noise persisted. This does not establish
+the cause of the I2S noise. The `mister_failed_*` fields retain the last rejected
+read even after a subsequent successful read.
 
 **I2C clock: use 100 kHz on this link, not 400 kHz.** At 400 kHz the MiSTer slave does answer, but a large
 fraction of reads come back as `0x00` or `0xfe` and the on-screen display mirror is visibly corrupted. At
@@ -189,15 +198,22 @@ Le chemin d'échantillons est donc revenu **à l'identique de l'amont** : `Float
 Sample24BitMax` avec `Format = SoundFormatSigned24_32`. Ce que le RTL établit reste vrai (la capture
 de 16 bits par créneau) ; ce qui était faux, c'est la conclusion qu'on en tirait sur l'alignement.
 
-That last point is a missing measurement, not an open code path. `audio_peak_permille` reports the peak the Pi
-*rendered*; there is no readback of `mt32_i2s_l/r`, and the I2S transport on the test unit never passed audio,
-so toggling `i2s_shift8` was not evidence either way. To confirm it, play a known full-scale tone over a link
-that is already producing sound and either decode BCLK/WS/DATA with a logic analyser or compare the MiSTer's
-output level with `audio_peak_permille`. The mapping the code produces is `s32 = round(f * (2^23 - 1) * 256)`
-for a clamped sample `f` in [-1, 1], so the latched 16-bit word should be `round(f * 32767)`. A consistent
-6 dB loss or an LSB shift means the capture window starts one bit early or late (Circle runs a 32-bit slot
-with a one-bit I2S delay); the shift or the RTL then needs revisiting, and the measurement belongs in this
-document.
+S309 (2026-12-01) adds an opt-in MiSTer FIO trace: 65,536 samples of the seven raw User Port inputs at
+`CLK_AUDIO` (about 2.67 ms), plus one frozen `mt32_i2s_l/r` and `WS_PIN` snapshot at the end. Main writes the
+binary and five-byte metadata to `/tmp/mt32_trace.bin` and `/tmp/mt32_trace.meta` after an explicit
+`/tmp/mt32_trace.request`; task `80d_VALIDATE: MT32 I2S trace capture (MiSTer)` transfers them to
+`artifacts/`. This proves pin activity and the selected WS candidate, but it is not a continuous audio
+recording, an analogue measurement, or per-sample readback across a musical phrase.
+
+Field replay on 2026-12-01 with SW0 ON produced notes over audible hiss/crackle at the phrase end. The Pi
+reported `midi_messages=25`, `audio_renders=1875` per 5-second status interval, `audio_dropped=0`, and
+`audio_stalls=0`; `audio_peak_permille=17` was read after the phrase had decayed. These values exclude a
+MIDI delivery failure or reported DMA underrun, but do not establish digital sample integrity. The old
+`dbg_mt32_bclk_pin` field was actually the selected WS pin code (3 = USER_IN[2], 7 = USER_IN[6]), not BCLK;
+its historic interpretation as an observed clock pin was invalid. S309 gives the documented WS candidate
+an 8192-cycle acquisition priority, then permits fallback, and renames the field `WS_PIN`. The I2S bench
+passes both the false-candidate-first case and fallback wiring. Hardware sound after deploying the rebuilt
+RBF remains **unverified**; `audio_peak_permille` alone cannot distinguish a clean note from overlaid noise.
 
 Diagnosis order that actually discriminates:
 
@@ -217,9 +233,10 @@ audio_active=yes  audio_queue_percent=100  audio_renders=1875  audio_sleeps=3725
 audio_dropped=0   midi_messages=8101       mister_status=0xa1,0x00,0x00
 ```
 
-`dbg_mt32_bclk_pin` was 0 and `dbg_mt32_sample` was 0 in the core, i.e. no transitions on **any** User Port
-input, so the Pi was not generating BCLK at all.  Circle's `CI2SSoundBaseDevice` selects PLLD as the PCM clock
-source once, in its constructor, and never re-arms it.  The VideoCore firmware parks PLLD when it decides that
+In the then-current diagnostic ABI, `dbg_mt32_bclk_pin` was 0 and `dbg_mt32_sample` was 0. That field reported
+the fastest measured input; this is evidence that no fast input was detected, not proof that every User Port
+line was static. Circle's `CI2SSoundBaseDevice` selects PLLD as the PCM clock source once, in its constructor,
+and never re-arms it. The VideoCore firmware parks PLLD when it decides that
 no HDMI display is attached, and `CM_PCMCTL` keeps selecting a stopped PLL: BCLK disappears, the PCM transmit
 FIFO never drains, and the DMA stays blocked on a chunk that can never complete.  Nothing in Circle reports it,
 and `IsActive()` still says the device is running — which is exactly the signature above.
@@ -400,14 +417,15 @@ Status on this branch:
 
 ## Build options and profiles
 
-- `WFE_SLEEP=0` (default since 2026-11-28) keeps the event-stream sleep **off**.
-  The audio core is never woken by the DMA: Circle fires the need-data callback
-  from `GetChunk()` when the queued bytes fall below `m_nQueueSize/2`, and one
-  chunk drains exactly half of a two-chunk queue, so the test is never true
-  (`audio_need_data` was 1 after ten minutes). Only the timer event stream woke
-  the core, which made WFE a ~6 M iterations/s spin, and the host suite (built
-  without WFE) never exercised it. Build with `WFE_SLEEP=1` to A/B it once the
-  threshold is fixed upstream.
+- `WFE_SLEEP=1` (default since 2026-11-30) makes idle cores sleep. The 2026-11-28 build had it off because the audio
+  core seemed never to be woken by the DMA: the need-data callback fires once per boot in practice, and the 4 us
+  event stream turned WFE into a ~150 k wake-ups/s spin. The audio core now has no timer of its own; the DMA
+  callback is the exact wake and the main core sends a `SendEvent()` floor every 1 ms, so a lost callback can never
+  leave it asleep. The main core uses a ~0.43 ms generic-timer tick and the UI core keeps 600 us. The pass criteria
+  are a dense MIDI stream with `audio_dropped`/`audio_stalls` = 0 and `throttled` = 0; the 2026-11-30 kernel is
+  deployed and awaiting that power-cycle measurement. If it fails, restore `/SD/kernel8-before-wfe.img`.
+- `dma_error` only reports channels this firmware has seen active. Unallocated channel 15 reads a stale `ERROR` bit
+  (0x8000) on the Pi 3A+ while the sound device runs on channel 11, so the raw mask was unusable as a diagnostic.
 - `HDMI_CONSOLE=1` sends the log to HDMI; it conflicts with `hdmi_blanking=2`,
   so comment that line out in `config.txt` when using it.
 - The `sdcard/profiles/mister-3a/mt32-pi.cfg` profile is the one applied to the

@@ -41,6 +41,8 @@ CSystemStatus::CSystemStatus()
 	  m_nClockRate(0),
 	  m_nTemperature(0),
 	  m_nThrottledStatus(0),
+	  m_nUnderVoltageEvents(0),
+	  m_nThrottleEvents(0),
 	  m_bPowerSaving(false),
 	  m_bAudioActive(false),
 	  m_nAudioQueuePercent(0),
@@ -57,6 +59,10 @@ CSystemStatus::CSystemStatus()
 	  m_nMisterWrites(0),
 	  m_nMisterReadResult(-999),
 	  m_nMisterWriteResult(-999),
+	  m_nMisterFailedReadResult(-999),
+	  m_nMisterFailedSynth(0xFF),
+	  m_nMisterFailedROMSet(0xFF),
+	  m_nMisterFailedSoundFontIndex(0xFF),
 	  m_nProbeLCD(-999),
 	  m_nProbeMister(-999),
 	  m_bPowerPresent(false),
@@ -167,6 +173,16 @@ void CSystemStatus::SetMisterResults(int nReadResult, int nWriteResult)
 	m_Lock.Release();
 }
 
+void CSystemStatus::SetMisterReadFailure(int nReadResult, u8 nSynth, u8 nROMSet, u8 nSoundFontIndex)
+{
+	m_Lock.Acquire();
+	m_nMisterFailedReadResult = nReadResult;
+	m_nMisterFailedSynth = nSynth;
+	m_nMisterFailedROMSet = nROMSet;
+	m_nMisterFailedSoundFontIndex = nSoundFontIndex;
+	m_Lock.Release();
+}
+
 void CSystemStatus::SetPower(bool bPresent, unsigned nBusMillivolts, int nCurrentMilliamps,
 			     int nPowerMilliwatts)
 {
@@ -197,6 +213,16 @@ void CSystemStatus::SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls,
 	m_nDmaActive = nDmaActive;
 	m_nDmaError = nDmaError;
 	m_nGpioSel1 = nGpioSel1;
+
+	m_Lock.Release();
+}
+
+void CSystemStatus::SetPowerEvents(unsigned nUnderVoltageEvents, unsigned nThrottleEvents)
+{
+	m_Lock.Acquire();
+
+	m_nUnderVoltageEvents = nUnderVoltageEvents;
+	m_nThrottleEvents = nThrottleEvents;
 
 	m_Lock.Release();
 }
@@ -290,7 +316,8 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"mirror_interval_ms=%u\n"
 		"clock_hz=%u\n"
 		"temperature_c=%u\n"
-		"throttled=0x%08x\n"
+		"throttled=0x%08x uv_now=%u cap_now=%u thr_now=%u tmp_now=%u\n"
+		"uv_events=%u thr_events=%u\n"
 		"power_saving=%s\n"
 		"audio_active=%s\n"
 		"audio_queue_percent=%u\n"
@@ -315,6 +342,8 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"mister_writes=%u\n"
 		"mister_read_result=%d\n"
 		"mister_write_result=%d\n"
+		"mister_failed_read_result=%d\n"
+		"mister_failed_status=0x%02x,0x%02x,0x%02x\n"
 		"i2c_probe_3c=%d\n"
 		"i2c_probe_45=%d\n"
 		"ina219=%s\n"
@@ -350,6 +379,12 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_nClockRate,
 		m_nTemperature,
 		m_nThrottledStatus,
+		(m_nThrottledStatus >> 0) & 1u,
+		(m_nThrottledStatus >> 1) & 1u,
+		(m_nThrottledStatus >> 2) & 1u,
+		(m_nThrottledStatus >> 3) & 1u,
+		m_nUnderVoltageEvents,
+		m_nThrottleEvents,
 		m_bPowerSaving ? "yes" : "no",
 		m_bAudioActive ? "yes" : "no",
 		m_nAudioQueuePercent,
@@ -376,6 +411,10 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_nMisterWrites,
 		m_nMisterReadResult,
 		m_nMisterWriteResult,
+		m_nMisterFailedReadResult,
+		static_cast<unsigned>(m_nMisterFailedSynth),
+		static_cast<unsigned>(m_nMisterFailedROMSet),
+		static_cast<unsigned>(m_nMisterFailedSoundFontIndex),
 		m_nProbeLCD,
 		m_nProbeMister,
 		m_bPowerPresent ? "present" : "absent",

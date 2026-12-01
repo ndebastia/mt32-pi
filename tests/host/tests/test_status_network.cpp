@@ -148,12 +148,14 @@ TEST(NetworkStatusFitsTheTransferBuffer)
 					     "wlan-lost uptime_s=4294967295 down_s=4294967295",
 					     4294967295u,
 					     "boot uptime_s=4294967295 link=0 wlan=0 dhcp=0 thr=0xffffffff");
+	SystemStatus()->SetMisterReadFailure(3, 0xFF, 0xFF, 0xFF);
 
 	char Buffer[SystemStatusMaxSize];
 	const size_t nLength = SystemStatus()->Format(Buffer, sizeof(Buffer));
 
 	CHECK(nLength > 0);
 	CHECK(nLength < sizeof(Buffer));
+	CHECK(std::string(Buffer, nLength).find("mister_failed_status=0xff,0xff,0xff") != std::string::npos);
 	// The last key is the one truncation would eat first.
 	CHECK(std::string(Buffer, nLength).find("net_last_restart=") != std::string::npos);
 }

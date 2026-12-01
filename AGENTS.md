@@ -19,8 +19,10 @@ This is a sound module. Nothing may add latency or non-determinism to MIDI in �
   yield; a note arriving meanwhile spins on a lock its suspended owner holds. Load files, then take the lock.
 - Storage reads, allocation, string formatting and logging stay off the main loop. Existing deferrals to copy:
   `m_bDeferredSoundFontSwitchFlag`, the 250 ms USB PnP scan, the 5 s status update.
-- The Pi 5 audio core may sleep between checks only with a wake-up far below one 48 kHz sample period (4.7 µs).
-  The UI core's timer is 600 µs; leave that margin alone.
+- The audio core waits in WFE with **no timer of its own**: the DMA need-data callback is the exact wake, and the
+  main core sends a 1 ms event as a deterministic floor (one chunk is 5.33 ms). Do not add a per-core audio timer:
+  the generic-timer event rate was what turned the previous WFE attempt into a spin. The main core uses a ~0.43 ms
+  tick and the UI core keeps 600 µs; leave both.
 - One audio chunk is 5.33 ms at 48 kHz / `chunk_size = 256`; the documented budget is p99 ≤ 10 ms.
 - Say in the pull request how the change affects this path.
 
@@ -153,8 +155,9 @@ release zip on tags). Actions are pinned to tags. `dependabot.yml` only tracks G
   **100 kHz** (the measured-reliable rate), and it does not override that.
   `docs/MISTER-PROTOCOL.md` is the change map — its version+CRC extension is
   proposed, not implemented — and since 2026-11-29 it also freezes the **I²S
-  wire contract** (32-bit slots, 1-bit Philips delay, 16-bit sample duplicated
-  in both halves, WS polarity, 100 kHz, OLED whole-frame rules).
+  wire contract** (48 kHz, 32-bit slots, 1-bit Philips delay, signed 24-bit
+  sample right-justified in the 32-bit word and sent verbatim, WS polarity,
+  100 kHz, OLED whole-frame rules).
 - `i2s_shift8` is **retired** (2026-11-27), and **S303's duplicated-16-bit
   packing is revoked** (2026-11-29): the I2S word must stay byte-identical to
   upstream (`s32 = round(f * (2^23 - 1))`, right-justified, sent verbatim).

@@ -54,6 +54,7 @@ public:
 	void SetMister(bool bActive, u8 nSynth, u8 nROMSet, u8 nSoundFontIndex,
 		       unsigned nReadErrors, unsigned nWrites);
 	void SetMisterResults(int nReadResult, int nWriteResult);
+	void SetMisterReadFailure(int nReadResult, u8 nSynth, u8 nROMSet, u8 nSoundFontIndex);
 	void SetI2CProbe(int nResultLCD, int nResultMister);
 	void SetPower(bool bPresent, unsigned nBusMillivolts, int nCurrentMilliamps,
 		      int nPowerMilliwatts);
@@ -81,6 +82,11 @@ public:
 			    unsigned nPllDCtl, unsigned nDmaActive, unsigned nDmaError,
 			    unsigned nGpioSel1);
 
+	// Observed under-voltage/throttling episodes (0->1 of the "now" bits).
+	// The sticky "has occurred" bits cannot distinguish a boot-time burst from
+	// a permanent sag; these counters can.
+	void SetPowerEvents(unsigned nUnderVoltageEvents, unsigned nThrottleEvents);
+
 	size_t Format(char* pBuffer, size_t nSize);
 
 private:
@@ -105,6 +111,8 @@ private:
 	unsigned m_nClockRate GUARDED_BY(m_Lock);
 	unsigned m_nTemperature GUARDED_BY(m_Lock);
 	u32 m_nThrottledStatus GUARDED_BY(m_Lock);
+	unsigned m_nUnderVoltageEvents GUARDED_BY(m_Lock);
+	unsigned m_nThrottleEvents GUARDED_BY(m_Lock);
 	bool m_bPowerSaving GUARDED_BY(m_Lock);
 	bool m_bAudioActive GUARDED_BY(m_Lock);
 	unsigned m_nAudioQueuePercent GUARDED_BY(m_Lock);
@@ -125,6 +133,10 @@ private:
 	unsigned m_nMisterWrites GUARDED_BY(m_Lock);
 	int m_nMisterReadResult GUARDED_BY(m_Lock);
 	int m_nMisterWriteResult GUARDED_BY(m_Lock);
+	int m_nMisterFailedReadResult GUARDED_BY(m_Lock);
+	u8 m_nMisterFailedSynth GUARDED_BY(m_Lock);
+	u8 m_nMisterFailedROMSet GUARDED_BY(m_Lock);
+	u8 m_nMisterFailedSoundFontIndex GUARDED_BY(m_Lock);
 
 	// Raw Circle result codes of a 1-byte read of the display (0x3c) and of the
 	// MiSTer slave (0x45). Negative means "not acknowledged".

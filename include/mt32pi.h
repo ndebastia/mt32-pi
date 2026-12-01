@@ -277,6 +277,7 @@ private:
 	unsigned m_nPcmMode;
 	unsigned m_nPllDCtl;
 	unsigned m_nDmaActive;
+	unsigned m_nDmaSeen;
 	unsigned m_nDmaError;
 	unsigned m_nGpioSel1;
 	unsigned m_nAudioStallLogTime;
@@ -284,6 +285,7 @@ private:
 	// Diagnostic snapshot served as mt32pi-status.txt over FTP. Counters are
 	// incremented once per audio chunk, never per sample.
 	unsigned m_nStatusUpdateTime;
+	unsigned m_nAudioKickTicks;
 	unsigned m_nPowerUpdateTime;
 	volatile unsigned m_nAudioRenderCount;
 	volatile unsigned m_nAudioSleepCount;

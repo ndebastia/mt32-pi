@@ -182,6 +182,8 @@ TEST(MisterFloatingBusIsRejected)
 	CHECK_EQ(Link.Control.GetReadErrors(), 3u);
 	// The slave acknowledged the read; the bytes were the problem, not wiring.
 	CHECK_EQ(Link.Control.GetLastReadResult(), 3);
+	CHECK_EQ(Link.Control.GetLastFailedReadResult(), 3);
+	CHECK_EQ(static_cast<u8>(Link.Control.GetLastFailedReadStatus().Synth), 0xFFu);
 	// The 1 Hz announce write must carry the Pi's own state, never a status
 	// byte read off a floating bus.
 	CHECK_EQ(Link.Bus.WrittenROMSet(), 0u);
@@ -192,6 +194,20 @@ TEST(MisterFloatingBusIsRejected)
 	for (unsigned i = 0; i < 10; ++i)
 		Link.Control.Update(System);
 	CHECK_EQ(Link.Bus.ReadCount(MisterAddress), nReads);
+}
+
+TEST(MisterFailedReadIsPreservedAfterRecovery)
+{
+	TLink Link;
+	TMisterStatus System;
+	Link.Connect(System);
+	Link.Bus.SetFloating(true);
+	Link.Control.Update(System);
+	Link.Bus.SetFloating(false);
+	Link.Control.Update(System);
+	CHECK_EQ(Link.Control.GetLastReadResult(), 3);
+	CHECK_EQ(Link.Control.GetLastFailedReadResult(), 3);
+	CHECK_EQ(static_cast<u8>(Link.Control.GetLastFailedReadStatus().Synth), 0xFFu);
 }
 
 TEST(MisterUndefinedROMSetIsRejected)

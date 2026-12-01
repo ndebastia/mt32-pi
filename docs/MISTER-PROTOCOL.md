@@ -142,13 +142,15 @@ These details are what `tests/host/support/misterbus.*` simulates:
   128x64 mirror; page-sized writes overwrite the start of the mirror and
   re-strobe the overlay.
 - **I2S:** `i2s_proc` counts bit clocks within a word-select half and stops after
-  16 (`~i2s_cnt[4]`). The upper 16 bits of the Pi's 32-bit slot are therefore the
-  whole sample every receiver sees; since S303 the Pi duplicates the 16-bit word
-  in both halves of the slot, so a receiver that latches the lower half decodes
-  identically. The Minimig fork adds a Word-Select election (S300-S306) and
-  silences its output until the election locks and after ~2.7 ms without a bit
-  clock (S307); on the two standard wirings it stays bit-identical to the stock
-  receiver, which the A2 bench gate enforces.
+  16 (`~i2s_cnt[4]`). The Pi keeps the upstream 24-bit signed sample
+  right-justified in its 32-bit slot and transmits it verbatim. Consequently,
+  this receiver's first 16 bits contain the sign extension and the top 8 sample
+  bits, not a duplicated 16-bit sample; that amplitude consequence is measured
+  separately from wire compatibility. The Minimig fork adds a Word-Select
+  election with an 8192-cycle documented-candidate priority (S309), then
+  silences its output until lock and after ~2.7 ms without a bit clock (S307).
+  On the two standard wirings it stays bit-identical to the stock receiver,
+  which the A2 bench gate enforces.
 
 ## Backward-compatible extension proposal
 

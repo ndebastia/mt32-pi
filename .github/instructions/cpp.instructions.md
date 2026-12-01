@@ -39,8 +39,11 @@ Read [AGENTS.md](../../AGENTS.md) first, especially "Rule zero: note timing come
 | 3 | — | unused |
 
 Circle's scheduler is cooperative *per core*: a task that blocks starves its own core, and a lock held across a
-yield deadlocks whoever else wants it. The audio and UI cores idle in `WaitForEvent()` with the ARM generic timer
-event stream — `TimerEventStreamBitForPeriod(4)` on audio, `(600)` on UI. Do not raise the audio period.
+yield deadlocks whoever else wants it. The audio, main and UI cores idle in `WaitForEvent()` with the ARM generic
+timer event stream — `TimerEventStreamBitForPeriod(250)` on main (~0.43 ms) and `(600)` on UI. The audio core has
+**no timer**: the DMA need-data callback is the exact wake, and the main core sends a `SendEvent()` floor every
+1 ms. Do not add a per-core audio timer or remove the floor without a dense-MIDI measurement (`audio_dropped` and
+`audio_stalls` must stay 0).
 
 ## Locking and shared state
 

@@ -46,7 +46,9 @@ CPower::CPower()
 	  m_nLastActivityTime(0),
 	  m_State(TState::Normal),
 	  m_LastThrottledStatus(0),
-	  m_nLastThrottledCheckTime(0)
+	  m_nLastThrottledCheckTime(0),
+	  m_nUnderVoltageEvents(0),
+	  m_nThrottleEvents(0)
 #if RASPPI >= 5
 	  , m_bFanPinReady(false),
 	  m_bFanOn(false)
@@ -180,6 +182,17 @@ void CPower::UpdateThrottledStatus()
 
 	if (bNewVal && bOldVal != bNewVal)
 		OnUnderVoltageDetected();
+
+	// Count observed EPISODES, not just the sticky "has occurred" bit: the
+	// status is sampled every four seconds, so a transition of the "now"
+	// bits is the only way to tell a passing burst from a permanent sag.
+	constexpr u32 UnderVoltageNowBit = 1 << 0;
+	constexpr u32 ThrottlingNowBit   = 1 << 2;
+
+	if ((ThrottledStatus.nValue & ThrottlingNowBit) && !(m_LastThrottledStatus & ThrottlingNowBit))
+		++m_nThrottleEvents;
+	if ((ThrottledStatus.nValue & UnderVoltageNowBit) && !(m_LastThrottledStatus & UnderVoltageNowBit))
+		++m_nUnderVoltageEvents;
 
 	m_LastThrottledStatus = ThrottledStatus.nValue;
 }

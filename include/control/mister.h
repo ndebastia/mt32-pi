@@ -50,6 +50,8 @@ public:
 	// "nothing on the bus" from "slave acknowledged but drove 0xFF".
 	int GetLastReadResult() const { return m_nLastReadResult; }
 	int GetLastWriteResult() const { return m_nLastWriteResult; }
+	int GetLastFailedReadResult() const { return m_nLastFailedReadResult; }
+	const TMisterStatus& GetLastFailedReadStatus() const { return m_LastFailedReadStatus; }
 
 private:
 	bool WriteConfigToMister(const TMisterStatus& NewStatus);
@@ -69,6 +71,8 @@ private:
 	unsigned m_nWrites;
 	int m_nLastReadResult;
 	int m_nLastWriteResult;
+	int m_nLastFailedReadResult;
+	TMisterStatus m_LastFailedReadStatus;
 
 	// A single noisy I2C read must not change the synth. Changes must be seen
 	// twice in a row before they are applied, and read errors are debounced so

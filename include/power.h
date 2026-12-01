@@ -43,6 +43,8 @@ public:
 	unsigned GetTemperature() const { return CCPUThrottle::Get()->GetTemperature(); }
 	u32 GetThrottledStatus() const { return m_LastThrottledStatus; }
 	bool IsPowerSaving() const { return m_State == TState::PowerSaving; }
+	unsigned GetUnderVoltageEvents() const { return m_nUnderVoltageEvents; }
+	unsigned GetThrottleEvents() const { return m_nThrottleEvents; }
 
 protected:
 	// Derived classes can delay the clock change until audio and display have
@@ -75,6 +77,8 @@ private:
 	CBcmPropertyTags m_Tags;
 	u32 m_LastThrottledStatus;
 	unsigned int m_nLastThrottledCheckTime;
+	unsigned m_nUnderVoltageEvents;
+	unsigned m_nThrottleEvents;
 #if RASPPI >= 5
 	// Active Cooler / Case Fan on the Pi 5 fan connector
 	CGPIOPin m_FanPin;

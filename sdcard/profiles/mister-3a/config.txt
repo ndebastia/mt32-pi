@@ -23,9 +23,10 @@ hdmi_force_hotplug=1
 # This forces HDMI signalling in case your device is detected as a DVI device.
 #hdmi_drive=2
 
-# Uncomment the following line to disable undervoltage/temperature warnings and throttling.
-# WARNING: Possible instability; use at your own risk! Use a heatsink!
-avoid_warnings=2
+# Do NOT disable the firmware warnings here. `avoid_warnings=2` does not fix
+# the sag, it hides the only witness of it: the throttle word in
+# mt32pi-status.txt is how the eco profile is validated on this Pi.
+#avoid_warnings=2
 [pi02]
 arm_64bit=1
 kernel=kernel8.img
