@@ -22,7 +22,7 @@
 
 // Whole-system MiSTer simulation: the real CMT32Pi on the fake Circle, with
 // the FPGA model on the I2C bus. Checks the control handshake, the SSD1306
-// whole-frame mirror, the left-justified I2S layout the core latches, the
+// whole-frame mirror, the upstream I2S word the core latches, the
 // reset-hanging-notes path and an OSD SoundFont switch.
 
 #include "check.h"
@@ -85,13 +85,10 @@ TEST(SystemMisterEndToEnd)
 	CHECK_EQ(nBytes % 8, 0u);
 
 	// The emitted word must be the UPSTREAM one, verbatim: a 24-bit sample
-	// right-justified in the 32-bit slot, sign-extended above bit 23.
-	// S303 (duplicated 16-bit halves) and S306 (publish-on-change) were
-	// revoked 2026-11-29: the original image works with stock MiSTer cores
-	// (ao486 included) on this cable, so any repacking is a compatibility
-	// risk.  Do not re-add a "top 16 bits carry the signal" assertion here:
-	// the capture window belongs to the core, and the Minimig bench gates
-	// it bit-identically against the stock receiver (A2).
+	// right-justified in the 32-bit slot, sign-extended above bit 23. The PCM
+	// runs 24-bit channels and sends the 24 LOW bits of each FIFO word.
+	// A left shift here makes the PCM send the sample's LOW 16 bits, which the
+	// core plays as static at every velocity (measured 2026-12-04).
 	s32 nMaxWord = 0;
 	for (size_t i = 0; i + 4 <= nBytes; i += 4)
 	{

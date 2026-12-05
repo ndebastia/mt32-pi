@@ -198,8 +198,7 @@ void CSystemStatus::SetPower(bool bPresent, unsigned nBusMillivolts, int nCurren
 
 void CSystemStatus::SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls,
 				   unsigned nRecoveries, unsigned nPcmCtl, unsigned nPcmCs,
-				   unsigned nPcmMode, unsigned nPllDCtl, unsigned nDmaActive,
-				   unsigned nDmaError, unsigned nGpioSel1)
+				   unsigned nPcmMode, unsigned nDmaActive, unsigned nDmaError)
 {
 	m_Lock.Acquire();
 
@@ -209,10 +208,8 @@ void CSystemStatus::SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls,
 	m_nPcmCtl = nPcmCtl;
 	m_nPcmCs = nPcmCs;
 	m_nPcmMode = nPcmMode;
-	m_nPllDCtl = nPllDCtl;
 	m_nDmaActive = nDmaActive;
 	m_nDmaError = nDmaError;
-	m_nGpioSel1 = nGpioSel1;
 
 	m_Lock.Release();
 }
@@ -331,10 +328,8 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		"pcm_ctl=0x%08x\n"
 		"pcm_cs=0x%08x\n"
 		"pcm_mode=0x%08x\n"
-		"plld_ctl=0x%08x\n"
 		"dma_active=0x%04x\n"
 		"dma_error=0x%04x\n"
-		"gpio_sel1=0x%08x\n"
 		"midi_messages=%u\n"
 		"mister_active=%s\n"
 		"mister_status=0x%02x,0x%02x,0x%02x\n"
@@ -398,10 +393,8 @@ size_t CSystemStatus::Format(char* pBuffer, size_t nSize)
 		m_nPcmCtl,
 		m_nPcmCs,
 		m_nPcmMode,
-		m_nPllDCtl,
 		m_nDmaActive,
 		m_nDmaError,
-		m_nGpioSel1,
 		m_nMIDIMessages,
 		m_bMisterActive ? "yes" : "no",
 		static_cast<unsigned>(m_nMisterSynth),

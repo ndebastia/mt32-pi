@@ -30,8 +30,8 @@
 #include <circle/synchronize.h>
 
 #if !defined(PIM32_HOST_TEST) && RASPPI <= 4
-// Raw clock-manager and DMA registers: the I2S bit clock is derived from PLLD,
-// which the firmware can park, and nothing in Circle re-arms it or reports it.
+// Raw PCM clock-manager and DMA registers: Circle starts the I2S bit clock once
+// and neither re-arms it nor reports its state.
 #include <circle/bcm2835.h>
 #include <circle/dmacommon.h>
 #include <circle/memio.h>
@@ -110,51 +110,26 @@ const char NetRestartMarkerFile[] = "SD:mt32-net-restart.txt";
 // the consecutive boot-retry counter. Read by the next boot and published.
 const char NetBootRecordFile[] = "SD:mt32-net-boot.txt";
 
-// CM_xxxCTL / A2W_PLLx_CTL bit fields, "BCM2835 ARM Peripherals" section 6.3.
-// Kept outside the guard below so the stall report compiles on every target.
+// CM_xxxCTL bit fields, "BCM2835 ARM Peripherals" section 6.3. Kept outside the
+// guard below so the stall report compiles on every target.
 constexpr u32 CMCTL_PASSWORD  = 0x5A000000;      // bits [31:24] of every CM write
 constexpr u32 CMCTL_ENAB      = 1u << 4;         // clock generator enable
 constexpr u32 CMCTL_BUSY      = 1u << 7;         // clock generator busy
-constexpr u32 PLLCTL_PWRDN    = 1u << 22;        // 1 = PLL powered down
-constexpr u32 PLLCTL_LOCK     = 1u << 23;        // 1 = PLL locked
 constexpr u32 PCM_CS_TXCLR    = 1u << 3;         // transmit FIFO clear (self-clearing)
 
 #if !defined(PIM32_HOST_TEST) && RASPPI <= 4
-// BCM2835/2711 A2W clock manager. Circle has no macro for the PCM clock or PLLD.
-constexpr u32 ARM_CM_PLLDCTL  = ARM_CM_BASE + 0x50;
+// BCM2835/2711 clock manager. Circle has no macro for the PCM clock.
 constexpr u32 ARM_CM_PCMCTL   = ARM_CM_BASE + 0x98;
 #endif
 
 constexpr float Sample24BitMax = (1 << 23) - 1;   // largest signed 24-bit value
 
-// Convert a rendered sample to the word an I2S slot carries. I2S is left-justified
-// by definition: the sample's MSB is the first bit after the slot edge, so a
-// 24-bit sample occupies the TOP of a 32-bit slot (<< 8). A right-justified
-// 24-in-32 word sends eight leading zero bits and reaches any receiver that keeps
-// the head of the slot about 48 dB down — which is exactly what the MiSTer core
-// does (`i2s_proc` keeps the first 16 bits of the slot). The clamp is required
-// because the shifted scale reaches 2^31 at full scale and a dense mix exceeds it.
-// S303 (2026-11-28) — LE MÊME ÉCHANTILLON DANS LES DEUX MOITIÉS DU MOT.
-//
-// `CI2SSoundBaseDevice` transmet 32 bits par créneau et le récepteur FPGA n'en
-// garde que SEIZE, ceux qui suivent le front de Word Select.  Terrain du
-// 2026-11-28 : le son sort mais c'est du bruit dont la PUISSANCE SUIT
-// L'ENVELOPPE de la note — la signature exacte d'une fenêtre de 16 bits qui ne
-// couvre pas les 16 bits de tête du mot.  Un décalage de fenêtre ne se voit
-// pas à l'oreille sur un silence (tout est nul) et ne dépend pas du câblage :
-// il ne restait donc que le format à corriger, et il se corrige ici.
-//
-/* RÉVOQUÉ — S303 (2026-11-28, révoqué le 2026-11-29).
- *
- * Le mot 16 bits dupliqué dans les deux moitiés du slot n'est pas ce qu'émet
- * l'amont, et l'image d'origine (`v0.18.0`) fonctionne sur le même câble avec
- * le même core ao486 stock (fait opérateur).  La seule émission compatible par
- * construction avec tous les récepteurs MiSTer est donc EXACTEMENT celle de
- * l'amont : `s32 = round(f * (2^23 - 1))`, mot 24 bits justifié à droite dans
- * le slot de 32 bits, envoyé VERBATIM par `CSoundBaseDevice` (même
- * `SoundFormat` en écriture qu'en matériel => memcpy, aucune conversion).
- * Toute divergence de packing est un conflit potentiel avec un récepteur
- * stock : ne pas la réintroduire sans preuve matérielle. */
+// Convert a rendered sample to the word Circle queues: the upstream word, a
+// 24-bit sample right-justified (sign-extended) in 32 bits. Circle programs the
+// PCM for 24-bit channels and sends the 24 low bits MSB first, so the MiSTer
+// receiver's 16-bit window holds the top 16 bits of the sample. Do not shift
+// it left: the PCM would then send the LOW 16 bits, which every MiSTer core
+// plays as loud static (measured 2026-12-04).
 static inline s32 ToSample(float f)
 {
 	return static_cast<s32>(f * Sample24BitMax);
@@ -256,11 +231,9 @@ CMT32Pi::CMT32Pi(CI2CMaster* pI2CMaster, CSPIMaster* pSPIMaster, CInterruptSyste
 	  m_nPcmCtl(0),
 	  m_nPcmCs(0),
 	  m_nPcmMode(0),
-	  m_nPllDCtl(0),
 	  m_nDmaActive(0),
 	  m_nDmaSeen(0),
 	  m_nDmaError(0),
-	  m_nGpioSel1(0),
 	  m_nAudioStallLogTime(0),
 	  m_nStatusUpdateTime(0),
 	  m_nAudioKickTicks(0),
@@ -948,8 +921,7 @@ void CMT32Pi::MainTask()
 			ReadI2SHardwareState();
 			SystemStatus()->SetAudioFaults(m_nAudioNeedDataCalls, m_nAudioStalls,
 							   m_nAudioRecoveries, m_nPcmCtl, m_nPcmCs,
-							   m_nPcmMode, m_nPllDCtl, m_nDmaActive,
-							   m_nDmaError, m_nGpioSel1);
+							   m_nPcmMode, m_nDmaActive, m_nDmaError);
 
 			// Network snapshot. The address is only meaningful once DHCP has a
 			// lease, so it is read here rather than cached in UpdateNetwork(),
@@ -1143,25 +1115,14 @@ void CMT32Pi::UITask()
 	m_bUITaskDone = true;
 }
 
-// Scaling to 24 bits and then shifting left by 8 would overflow a signed 32-bit
-// word above full scale, so clamp first when the left-justified layout is on.
-// The I2S bit clock is derived from PLLD, which the VideoCore firmware parks as
-// soon as it decides that no HDMI display is attached. CM_PCMCTL keeps selecting
-// PLLD, so nothing looks wrong from the ARM side, but BCLK stops, the PCM FIFO
-// never drains and the DMA stays blocked on a full queue with no error anywhere.
 // Circle starts the clock once and never re-arms it, so read what the registers
 // actually hold and re-arm the clock from that measurement.
 void CMT32Pi::ReadI2SHardwareState()
 {
 #if !defined(PIM32_HOST_TEST) && RASPPI <= 4
 	m_nPcmCtl = read32(ARM_CM_PCMCTL);
-	m_nPllDCtl = read32(ARM_CM_PLLDCTL);
 	m_nPcmCs = read32(ARM_PCM_CS_A);
 	m_nPcmMode = read32(ARM_PCM_MODE_A);
-	/* GPFSEL1 : fonctions des GPIO 10 a 19 sur 3 bits chacun.  GPIO 18 (BCLK)
-	 * doit valoir 4 (ALT0) et GPIO 19 (WS) aussi ; toute autre valeur explique
-	 * a elle seule un Pi muet sur le fil, sans accuser le cable. */
-	m_nGpioSel1 = read32(ARM_GPIO_GPFSEL1);
 
 	unsigned nActive = 0;
 	unsigned nError = 0;
@@ -1187,22 +1148,8 @@ void CMT32Pi::ReadI2SHardwareState()
 void CMT32Pi::KickI2SClock()
 {
 #if !defined(PIM32_HOST_TEST) && RASPPI <= 4
-	// PLLD first: a powered-down PLL makes every divider fed from it produce
-	// nothing, whatever the clock generator says.
-	const u32 nPllDCtl = read32(ARM_CM_PLLDCTL);
-	if (nPllDCtl & PLLCTL_PWRDN)
-	{
-		write32(ARM_CM_PLLDCTL, (nPllDCtl & ~PLLCTL_PWRDN) | CMCTL_PASSWORD);
-		for (unsigned i = 0; i < 1000; ++i)
-		{
-			if (read32(ARM_CM_PLLDCTL) & PLLCTL_LOCK)
-				break;
-			CTimer::Get()->usDelay(1);
-		}
-	}
-
-	// Then the PCM clock generator: cycle ENAB so the divider restarts from the
-	// running PLL and BCLK comes back.
+	// Cycle the PCM clock generator's ENAB so the divider restarts and BCLK
+	// comes back.
 	const u32 nPcmCtl = read32(ARM_CM_PCMCTL);
 	write32(ARM_CM_PCMCTL, (nPcmCtl & ~CMCTL_ENAB) | CMCTL_PASSWORD);
 	for (unsigned i = 0; i < 1000; ++i)
@@ -1226,7 +1173,6 @@ void CMT32Pi::CheckAudioStall()
 
 	ReadI2SHardwareState();
 
-	const bool bPllDParked = (m_nPllDCtl & PLLCTL_PWRDN) != 0;
 	const bool bClockDisabled = (m_nPcmCtl & CMCTL_ENAB) == 0;
 
 	++m_nAudioStalls;
@@ -1238,11 +1184,10 @@ void CMT32Pi::CheckAudioStall()
 	    (nNow - m_nAudioStallLogTime) >= MSEC2HZ(AudioStallLogIntervalMillis))
 	{
 		m_nAudioStallLogTime = nNow;
-		LOGERR("Audio DMA stalled (queue full %u ms): plld_parked=%u clock_disabled=%u "
-		       "pcm_ctl=%08x plld_ctl=%08x pcm_cs=%08x pcm_mode=%08x dma_active=%04x",
-		       static_cast<unsigned>(AudioStallTimeoutMillis), bPllDParked ? 1u : 0u,
-		       bClockDisabled ? 1u : 0u, m_nPcmCtl, m_nPllDCtl, m_nPcmCs, m_nPcmMode,
-		       m_nDmaActive);
+		LOGERR("Audio DMA stalled (queue full %u ms): clock_disabled=%u "
+		       "pcm_ctl=%08x pcm_cs=%08x pcm_mode=%08x dma_active=%04x",
+		       static_cast<unsigned>(AudioStallTimeoutMillis), bClockDisabled ? 1u : 0u,
+		       m_nPcmCtl, m_nPcmCs, m_nPcmMode, m_nDmaActive);
 		LCDLog(TLCDLogType::Warning, "Audio DMA stall");
 	}
 
@@ -1275,14 +1220,6 @@ void CMT32Pi::AudioTask()
 	// Extra byte so that we can write to the 24-bit buffer with overlapping 32-bit writes (efficiency)
 	float FloatBuffer[nQueueSizeFrames * nChannels];
 	s8 IntBuffer[nQueueSizeFrames * nBytesPerFrame + (bI2S ? 0 : 1)];
-
-#if defined(WFE_SLEEP) && AARCH == 64
-	// The audio core has NO timer of its own. The DMA need-data callback is
-	// the exact wake; the main task sends a 1 ms event as a deterministic
-	// floor, so a lost callback can never leave this core asleep. Removing
-	// the per-core timer also removes the generic-timer event rate from the
-	// power budget and makes the wake sequence predictable.
-#endif
 
 	// Set once the queue has stayed full long enough to mean the DMA stopped
 	// consuming; cleared by the next successful render.
@@ -1378,8 +1315,8 @@ void CMT32Pi::AudioTask()
 			{
 				s32* const pLeftSample = reinterpret_cast<s32*>(IntBuffer + i * nBytesPerSample);
 				s32* const pRightSample = reinterpret_cast<s32*>(IntBuffer + (i + 1) * nBytesPerSample);
-*pLeftSample = ToSample(FloatBuffer[i + 1]);
-							*pRightSample = ToSample(FloatBuffer[i]);
+				*pLeftSample = ToSample(FloatBuffer[i + 1]);
+				*pRightSample = ToSample(FloatBuffer[i]);
 
 				const float fLeft = std::fabs(FloatBuffer[i + 1]);
 				const float fRight = std::fabs(FloatBuffer[i]);

@@ -275,11 +275,9 @@ private:
 	unsigned m_nPcmCtl;
 	unsigned m_nPcmCs;
 	unsigned m_nPcmMode;
-	unsigned m_nPllDCtl;
 	unsigned m_nDmaActive;
 	unsigned m_nDmaSeen;
 	unsigned m_nDmaError;
-	unsigned m_nGpioSel1;
 	unsigned m_nAudioStallLogTime;
 
 	// Diagnostic snapshot served as mt32pi-status.txt over FTP. Counters are

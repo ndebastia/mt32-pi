@@ -30,22 +30,22 @@
 namespace
 {
 	std::atomic<CSoundBaseDevice*> LastDevice{nullptr};
-        std::atomic<bool> Stalled{false};
+	std::atomic<bool> Stalled{false};
 }
 
 void CSoundBaseDevice::SetStalled(bool bStalled)
 {
-        Stalled = bStalled;
+	Stalled = bStalled;
 }
 
 bool CSoundBaseDevice::IsStalled()
 {
-        return Stalled;
+	return Stalled;
 }
 
 CSoundBaseDevice::CSoundBaseDevice(unsigned nSampleRate, unsigned nChunkSize)
 {
-        LastDevice = this;
+	LastDevice = this;
 }
 
 CSoundBaseDevice::~CSoundBaseDevice()

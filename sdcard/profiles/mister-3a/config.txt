@@ -13,10 +13,9 @@ initial_turbo=0
 core_freq=250
 core_freq_min=250
 
-# Keep the display PLL (PLLD) running when no HDMI display is attached: the I2S
-# bit clock is derived from it. Without this the firmware parks PLLD a few
-# seconds after boot, BCLK stops and the audio DMA blocks on a full queue.
-# Measured on the Pi 3A+ of this profile; see docs/OPTIMIZATIONS.md.
+# Behave as if an HDMI display were attached. Kept because the validated
+# MiSTer card runs with it; a suspected PLLD park that would stop the I2S
+# clock headless was never demonstrated (see docs/OPTIMIZATIONS.md).
 hdmi_force_hotplug=1
 
 # Uncomment the following line if your HDMI audio extractor isn't outputting any sound.

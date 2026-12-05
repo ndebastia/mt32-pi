@@ -75,12 +75,11 @@ public:
                                   unsigned nBootRetries, const char* pPrevBoot);
 
 	// Audio path health: DMA callback count, stalls and recoveries, plus the raw
-	// PCM/PLLD/DMA registers. A silent I2S device with a full queue has no other
+	// PCM/DMA registers. A silent I2S device with a full queue has no other
 	// witness, and these say whether the bit clock is still being generated.
 	void SetAudioFaults(unsigned nNeedDataCalls, unsigned nStalls, unsigned nRecoveries,
 			    unsigned nPcmCtl, unsigned nPcmCs, unsigned nPcmMode,
-			    unsigned nPllDCtl, unsigned nDmaActive, unsigned nDmaError,
-			    unsigned nGpioSel1);
+			    unsigned nDmaActive, unsigned nDmaError);
 
 	// Observed under-voltage/throttling episodes (0->1 of the "now" bits).
 	// The sticky "has occurred" bits cannot distinguish a boot-time burst from
@@ -154,10 +153,8 @@ private:
 	unsigned m_nPcmCtl GUARDED_BY(m_Lock);
 	unsigned m_nPcmCs GUARDED_BY(m_Lock);
 	unsigned m_nPcmMode GUARDED_BY(m_Lock);
-	unsigned m_nPllDCtl GUARDED_BY(m_Lock);
 	unsigned m_nDmaActive GUARDED_BY(m_Lock);
 	unsigned m_nDmaError GUARDED_BY(m_Lock);
-	unsigned m_nGpioSel1 GUARDED_BY(m_Lock);
 
         // Network supervision snapshot. See SetNetwork().
         bool m_bNetReady GUARDED_BY(m_Lock);

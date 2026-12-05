@@ -37,11 +37,9 @@ TEST(MIDIInAudioOut)
 	CHECK(System.WaitForAudio(10));
 	System.TakeAudioPeak();
 
-	// Silence before any note. Not exactly zero: FluidSynth's idle output sits a
-	// fraction of a 24-bit LSB above the origin (measured 55 with the I2S scale,
-	// about -104 dBFS), which the left-justified scale surfaces as a few counts.
+	// Silence before any note
 	CHECK(System.WaitForAudio(20));
-	CHECK(System.TakeAudioPeak() < 256);
+	CHECK(System.TakeAudioPeak() == 0);
 
 	// A note on channel 1 is heard. WaitForMIDIRead() returns once the bytes have
 	// been read; the fake sound device takes audio as fast as it is rendered, so
