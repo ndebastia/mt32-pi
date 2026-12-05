@@ -87,20 +87,13 @@ protected:
 	TFrameBufferUpdatePacket m_FrameBuffers[2];
 	u8 m_nCurrentFrameBuffer;
 
-	/* S278 (2026-11-26) — CADENCE DU MIROIR MiSTer.
-	 *
-	 * Le cœur reconstruit son miroir à partir d'UNE trame complète, donc chaque
-	 * changement d'écran coûte une écriture I²C bloquante de 1025 octets :
-	 * ~92 ms à 100 kHz, pour une UI redessinée toutes les 32 ms.  Un écran
-	 * ANIMÉ (les barres de niveau) occupe alors le bus en permanence et affame
-	 * le lien de contrôle 0x45 qui le partage.  Ces deux membres ne font que
-	 * limiter la fréquence des trames complètes ; une trame est toujours
-	 * complète et autoportante, donc retarder un envoi ne perd rien.
-	 * `mutable` : la cadence est un état interne, pas une modification du
-	 * contenu affiché — la méthode reste `const` comme ses surcharges. */
+	// MiSTer mirror cadence (see lcd/mirror.h). A frame is always whole and
+	// self-contained, so deferring one loses nothing. `mutable`: pacing state,
+	// not displayed content, so WriteFrameBuffer() stays const.
 	mutable unsigned m_nMisterFrameTick;
 	mutable bool     m_bMisterFramePending;
 	mutable bool     m_bMisterFrameSent;
+	mutable bool     m_bMirrorFastFailed;   // a 400 kHz frame was refused
 };
 
 class CSH1106 : public CSSD1306

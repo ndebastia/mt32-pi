@@ -162,7 +162,8 @@ CSSD1306::CSSD1306(CI2CMaster* pI2CMaster, u8 nAddress, u8 nWidth, u8 nHeight, T
           m_nCurrentFrameBuffer(0),
           m_nMisterFrameTick(0),
           m_bMisterFramePending(false),
-          m_bMisterFrameSent(false)
+          m_bMisterFrameSent(false),
+          m_bMirrorFastFailed(false)
 {
 }
 
@@ -237,19 +238,6 @@ void CSSD1306::WriteCommands(const u8* pCommands, size_t nSize) const
 	m_pI2CMaster->Write(m_nAddress, Buffer, nSize + 1);
 }
 
-/* S278 (2026-11-26) — CADENCE MINIMALE DES TRAMES COMPLÈTES DU MIROIR MiSTer.
- *
- * Chiffres mesurés/calculés sur le lien réel (`i2c_baud_rate = 100000`) : une
- * trame de 1025 octets coûte 1025 × 9 / 100 kHz ≈ 92 ms de bus bloquant, alors
- * que l'UI redessine toutes les `LCDUpdatePeriodMillis` = 32 ms.  Avec un
- * écran ANIMÉ (barres de niveau, égaliseur) le bus était donc occupé en
- * permanence : le lien de contrôle `0x45`, qui partage ce bus, prenait des
- * erreurs de lecture (`mister_read_errors`), et le Pi pouvait devenir
- * instable au point de perdre son FTP.  Un écran STATIQUE ne coûte rien (le
- * diff de trame est conservé), l'animation est simplement plafonnée.
- *
- * 200 ms ⇒ ~46 % du bus au pire, soit ~5 trames/s : assez pour l'OSD et pour
- * suivre un curseur de menu, volontairement incapable de saturer le lien. */
 void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 {
 	const size_t nFrameBufferSize = m_nWidth * m_nHeight / 8;
@@ -269,12 +257,10 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 	{
 		if (!bForceFullUpdate)
 		{
-			/* S278 : cadence le miroir.  Ne rien envoyer quand rien n'a changé
-			 * (écran statique) et, quand l'écran bouge, n'émettre qu'aux
-			 * créneaux autorisés.  `m_bMisterFramePending` retient qu'un
-			 * dessin a été sauté : la prochaine échéance l'enverra même si la
-			 * trame ne diffère plus de la précédente — une trame complète
-			 * étant autoportante, un envoi différé n'ampute rien. */
+			/* Pace the mirror (lcd/mirror.h): nothing is sent for a static
+			 * screen, and a moving one only at the allowed interval.
+			 * `m_bMisterFramePending` remembers a skipped redraw so the next
+			 * slot sends it even if the frame no longer differs. */
 			const bool bChanged = memcmp(pCurrent, pPrevious, nFrameBufferSize) != 0;
 			if (!bChanged && !m_bMisterFramePending)
 				return;
@@ -283,19 +269,42 @@ void CSSD1306::WriteFrameBuffer(bool bForceFullUpdate) const
 			/* The first frame after boot is never delayed: the core has nothing
 			 * to show until it has been sent, and a tick of 0 cannot be told
 			 * apart from "never sent". */
+			const unsigned nIntervalMillis = m_bMirrorFastFailed
+				? MisterMirrorSlowIntervalMillis
+				: MisterMirrorIntervalMillis;
 			if (m_bMisterFrameSent &&
-			    (nNow - m_nMisterFrameTick) < Utility::MillisToTicks(MisterMirrorIntervalMillis))
+			    (nNow - m_nMisterFrameTick) < Utility::MillisToTicks(nIntervalMillis))
 			{
 				m_bMisterFramePending = true;
 				return;
 			}
 		}
 
+		/* The frame (a pure write) goes out at 400 kHz when the control link
+		 * runs slower; the clock is restored before any other transaction. */
+		const unsigned nLinkRate = CConfig::Get()
+			? static_cast<unsigned>(CConfig::Get()->SystemI2CBaudRate)
+			: MisterMirrorI2CBaudRate;
+		const bool bFastFrame = bMisterMirror && !m_bMirrorFastFailed
+			&& nLinkRate < MisterMirrorI2CBaudRate;
+		if (bFastFrame)
+			m_pI2CMaster->SetClock(MisterMirrorI2CBaudRate);
+
 		// Reset start line
 		WriteCommand(SetStartLine | 0x00);
-		m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize);
+		const unsigned nPacketSize = sizeof(TFrameBufferUpdatePacket::DataControlByte) + nFrameBufferSize;
+		const int nResult = m_pI2CMaster->Write(m_nAddress, &m_FrameBuffers[m_nCurrentFrameBuffer], nPacketSize);
+
+		if (bFastFrame)
+		{
+			m_pI2CMaster->SetClock(nLinkRate);
+			if (nResult != static_cast<int>(nPacketSize))
+				m_bMirrorFastFailed = true;
+		}
 		m_nMisterFrameTick = CTimer::GetClockTicks();
-		m_bMisterFramePending = false;
+		// A refused fast frame is resent at the link rate in the next slot:
+		// the core's mirror may hold a partial frame.
+		m_bMisterFramePending = bFastFrame && m_bMirrorFastFailed;
 		m_bMisterFrameSent = true;
 		return;
 	}

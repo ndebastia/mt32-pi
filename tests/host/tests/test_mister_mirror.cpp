@@ -29,6 +29,7 @@
 #include "misterbus.h"
 
 #include <circle/i2cmaster.h>
+#include <circle/timer.h>
 
 #include <cstring>
 #include <vector>
@@ -128,6 +129,126 @@ TEST(MisterDisabledKeepsPageDifferentialUpdates)
 	CHECK(Bus.MirrorUpdates() > 0u);
 	CHECK(!Bus.MirrorIsFullFrame());
 	CHECK_EQ(Bus.LastMirrorDataBytes(), 128u);
+
+	SetI2CDeviceModel(nullptr);
+}
+
+namespace
+{
+	// Wraps the MiSTer bus model and records the I2C clock at each display
+	// write; can refuse the first N fast (400 kHz) frames to model a NACK.
+	class CClockSpyModel : public CI2CDeviceModel
+	{
+	public:
+		CClockSpyModel(CMisterBusModel& Bus, const CI2CMaster& Master)
+			: m_Bus(Bus), m_Master(Master)
+		{
+		}
+
+		int Read(u8 ucAddress, void* pBuffer, unsigned nCount) override
+		{
+			return m_Bus.Read(ucAddress, pBuffer, nCount);
+		}
+
+		int Write(u8 ucAddress, const void* pBuffer, unsigned nCount) override
+		{
+			const bool bFrame = ucAddress == CMisterBusModel::DisplayAddress
+				&& nCount > 1 && static_cast<const u8*>(pBuffer)[0] == 0x40;
+			if (bFrame)
+			{
+				m_FrameClocks.push_back(m_Master.GetClock());
+				if (m_nRefuseFastFrames && m_Master.GetClock() > 100000u)
+				{
+					--m_nRefuseFastFrames;
+					return -1;
+				}
+			}
+			return m_Bus.Write(ucAddress, pBuffer, nCount);
+		}
+
+		int WriteReadRepeatedStart(u8 ucAddress, const void* pWriteBuffer, unsigned nWriteCount,
+					   void* pReadBuffer, unsigned nReadCount) override
+		{
+			return m_Bus.WriteReadRepeatedStart(ucAddress, pWriteBuffer, nWriteCount,
+							    pReadBuffer, nReadCount);
+		}
+
+		std::vector<unsigned> m_FrameClocks;
+		unsigned m_nRefuseFastFrames = 0;
+
+	private:
+		CMisterBusModel& m_Bus;
+		const CI2CMaster& m_Master;
+	};
+}
+
+// S327: the mirror frame (a pure write) goes out at 400 kHz while the control
+// link stays at its configured 100 kHz, and the clock is restored right after.
+TEST(MisterMirrorFrameRunsFastAndRestoresTheLinkClock)
+{
+	CConfig Config;
+	Config.ControlMister = true;
+	Config.SystemI2CBaudRate = 100000;
+
+	CMisterBusModel Bus;
+	Bus.SetPresent(true);
+	CI2CMaster I2C;
+	I2C.SetClock(100000);
+	CClockSpyModel Spy(Bus, I2C);
+	SetI2CDeviceModel(&Spy);
+
+	CVisibleSSD1306 LCD(&I2C, CMisterBusModel::DisplayAddress, 128, 64);
+	CHECK(LCD.Initialize());
+	LCD.Clear(false);
+	LCD.Print("FAST", 0, 0, false, false);
+	LCD.Flip();
+
+	CHECK_EQ(Spy.m_FrameClocks.size(), 1u);
+	CHECK_EQ(Spy.m_FrameClocks[0], MisterMirrorI2CBaudRate);
+	CHECK_EQ(I2C.GetClock(), 100000u);
+	CHECK(Bus.MirrorIsFullFrame());
+
+	SetI2CDeviceModel(nullptr);
+}
+
+// S327: a refused fast frame switches the mirror back to the link rate for
+// good, and the frame is sent again so the core's mirror is not left partial.
+TEST(MisterMirrorFallsBackToTheLinkRateAfterARefusedFastFrame)
+{
+	CConfig Config;
+	Config.ControlMister = true;
+	Config.SystemI2CBaudRate = 100000;
+
+	CMisterBusModel Bus;
+	Bus.SetPresent(true);
+	CI2CMaster I2C;
+	I2C.SetClock(100000);
+	CClockSpyModel Spy(Bus, I2C);
+	Spy.m_nRefuseFastFrames = 1;
+	SetI2CDeviceModel(&Spy);
+
+	CVisibleSSD1306 LCD(&I2C, CMisterBusModel::DisplayAddress, 128, 64);
+	CHECK(LCD.Initialize());
+	LCD.Clear(false);
+	LCD.Print("SLOW", 0, 0, false, false);
+	LCD.Flip();                       // first frame: refused at 400 kHz
+
+	CHECK_EQ(Spy.m_FrameClocks.size(), 1u);
+	CHECK_EQ(I2C.GetClock(), 100000u);
+
+	// The first frame after boot is never delayed, but the retry waits for the
+	// slow cadence. Draw the same content: only the pending retry can send it.
+	for (int i = 0; i < 300 && Spy.m_FrameClocks.size() < 2; ++i)
+	{
+		LCD.Clear(false);
+		LCD.Print("SLOW", 0, 0, false, false);
+		LCD.Flip();
+		CTimer::SimpleMsDelay(1);
+	}
+	CHECK(Spy.m_FrameClocks.size() >= 2u);
+	if (Spy.m_FrameClocks.size() >= 2u)
+		CHECK_EQ(Spy.m_FrameClocks[1], 100000u);
+	CHECK(Bus.MirrorIsFullFrame());
 
 	SetI2CDeviceModel(nullptr);
 }

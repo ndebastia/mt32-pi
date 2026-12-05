@@ -22,24 +22,27 @@
 #ifndef _lcd_mirror_h
 #define _lcd_mirror_h
 
-/* S278 (2026-11-26) — CADENCE MINIMALE DES TRAMES COMPLÈTES DU MIROIR MiSTer.
- *
- * Le cœur ne sait reconstruire son miroir que depuis UNE trame complète : une
- * trame 128x64 fait 1025 octets, soit 1025 x 9 / 100 kHz ≈ 92 ms de bus I²C
- * bloquant, alors que l'UI redessine toutes les 32 ms (LCDUpdatePeriodMillis).
- * Un écran ANIMÉ (barres de niveau) demandait donc une trame impossible à
- * servir en continu : le bus restait occupé, le lien de contrôle `0x45` qui le
- * partage prenait des erreurs de lecture (`mister_read_errors`), et l'unité
- * pouvait devenir instable au point de perdre son FTP.
- *
- * 200 ms ⇒ ~46 % du bus au pire (~5 trames/s) : assez pour l'OSD et pour
- * suivre un curseur, volontairement incapable de saturer le lien.  Un écran
- * statique reste à coût nul (le diff de trame est conservé).
- *
- * La constante vit dans son propre en-tête parce que `mt32pi-status.txt` la
- * publie (`mirror_interval_ms`) : c'est le seul moyen de PROUVER qu'un kernel
- * reconstruit tourne vraiment sur la carte, le champ `version=` dérivant de
- * git et ne changeant pas sur un simple rebuild. */
-static constexpr unsigned MisterMirrorIntervalMillis = 200;
+// Full-frame cadence of the MiSTer OLED mirror.
+//
+// The core rebuilds its on-screen mirror only from ONE whole frame: 1025 bytes,
+// i.e. 1025 x 9 / f(SCL) of blocking I2C, while the UI redraws every 32 ms. An
+// animated screen (level bars) sent at the UI rate would hold the bus and starve
+// the 0x45 control link that shares it (`mister_read_errors`).
+//
+// A frame is a pure write, which the core captures exactly at 400 kHz (its
+// reads are what fail at that speed), and the SSD1306 accepts 400 kHz: ~23 ms
+// per frame instead of ~92 ms at the 100 kHz link rate. One frame per 50 ms
+// therefore costs the same worst-case bus share (~46%) as one per 200 ms at
+// 100 kHz, for ~20 fps instead of ~5. The clock goes back to the link rate
+// right after the frame, on the same core (UI task) as every other I2C
+// transaction, so no 0x45 read can fall inside the fast window. Audio runs on
+// another core and does not use this bus.
+//
+// If a fast frame is refused, the driver drops to the link rate and the slow
+// cadence for good. `mt32pi-status.txt` publishes the interval
+// (`mirror_interval_ms`), which also proves which kernel runs on the card.
+static constexpr unsigned MisterMirrorIntervalMillis      = 50;
+static constexpr unsigned MisterMirrorI2CBaudRate         = 400000;
+static constexpr unsigned MisterMirrorSlowIntervalMillis  = 200;
 
 #endif
