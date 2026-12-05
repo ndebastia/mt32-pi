@@ -38,10 +38,9 @@ options, keep them.
 
 The `sdcard/profiles/mister-3a/mt32-pi.cfg` profile is set for:
 
-- `[audio] output_device = i2s` (MiSTer HAT). The FPGA keeps only the first 16
-  bits of each 32-bit slot; the sample packing stays exactly upstream's, and no
-  pre-shift is applied (`i2s_shift8` was removed: it was never in upstream and
-  was falsified on hardware)
+- `[audio] output_device = i2s` (MiSTer HAT). The sample word is upstream's
+  (24 bits right-justified in 32); the FPGA keeps the top 16 bits of each
+  sample
 - `[control] mister = on`
 - `[lcd] type = ssd1306_i2c`, `width = 128`, `height = 64` (the installed OLED)
 - `[system] usb = on`, `i2c_baud_rate = 100000` (measured on this link; 400 kHz
@@ -64,8 +63,8 @@ repo profile enables the 1.2 GHz cap. Decide between them with a dense FluidSynt
 passage and `mt32pi-status.txt`: `audio_dropped` must stay 0 and
 `audio_queue_percent` must remain stable. If not, remove `arm_freq=1200` or lower
 `[fluidsynth] polyphony`. With the optional INA219, `power_monitor = on` makes the
-watts saved measurable. `hdmi_blanking` is intentionally not set because it can
-disturb the PLLD clock used by I2S.
+watts saved measurable. `hdmi_blanking` is intentionally not set, as on the
+validated card.
 
 To measure power, set `power_monitor = on` and fit an INA219 (0x40, 100 mOhm
 shunt by default). Without the chip the status file still reports clock,

@@ -187,6 +187,14 @@ served: the bus stayed busy, the `0x45` control link that shares it collected re
 frame every `MisterMirrorIntervalMillis` = 200 ms (~46% of the bus at worst, ~5 fps), keeps the pending drawing
 so nothing is lost, and still bypasses the limit for forced updates. A static screen remains free.
 
+**The mirror frame is written at 400 kHz (S327, 2026-12-04).** Only READS from the core fail above 100 kHz; a
+frame is a pure write, which the core's slave captures exactly at 400 kHz with the Pi's BSC timing (RTL bench
+`missfloppy_mt32_userport_tb`, phase 11). The driver switches the bus to 400 kHz for the frame and back to
+`i2c_baud_rate` right after, on the UI core where every other I2C transaction runs, so no `0x45` read can land
+in the fast window. A frame now costs ~23 ms, so the cadence is 50 ms for the same ~46% worst-case bus share:
+the real OLED and the MiSTer mirror go from ~5 to ~20 fps. A refused fast frame switches the driver back to the
+link rate and the 200 ms cadence for good, and the frame is re-sent.
+
 **The I2S receiver keeps 16 bits per slot.** `i2s_proc` in `sys/mt32pi.sv` counts bit clocks within a
 word-select half and stops after 16 (`~i2s_cnt[4]`), so the first 16 bits of the 32-bit slot are the whole
 sample. **Le pré-décalage `i2s_shift8` est RETIRÉ le 2026-11-27 : il était FAUX.** Il supposait qu'il
@@ -224,47 +232,40 @@ Diagnosis order that actually discriminates:
 5. `output_device = pwm` plus headphones on the Pi's jack — proves the whole Pi-side chain, since it bypasses
    the I2S link entirely.
 
-## The I2S bit clock stops with PLLD (measured 2026-11-28)
+## Audio DMA stall watchdog (measured 2026-11-28)
 
-The link produced no sound at all while every other sign of life was normal:
+The link once produced no sound while every other sign of life was normal:
 
 ```
 audio_active=yes  audio_queue_percent=100  audio_renders=1875  audio_sleeps=37255847
 audio_dropped=0   midi_messages=8101       mister_status=0xa1,0x00,0x00
 ```
 
-In the then-current diagnostic ABI, `dbg_mt32_bclk_pin` was 0 and `dbg_mt32_sample` was 0. That field reported
-the fastest measured input; this is evidence that no fast input was detected, not proof that every User Port
-line was static. Circle's `CI2SSoundBaseDevice` selects PLLD as the PCM clock source once, in its constructor,
-and never re-arms it. The VideoCore firmware parks PLLD when it decides that
-no HDMI display is attached, and `CM_PCMCTL` keeps selecting a stopped PLL: BCLK disappears, the PCM transmit
-FIFO never drains, and the DMA stays blocked on a chunk that can never complete.  Nothing in Circle reports it,
-and `IsActive()` still says the device is running — which is exactly the signature above.
+A queue that stays full means the PCM stopped consuming: Circle's DMA blocks on a chunk that never completes,
+reports nothing, and `IsActive()` still says the device runs. The suspected cause, the VideoCore firmware
+parking PLLD (the PCM clock source) without a display, was never demonstrated: the register read as "PLLD
+control" was `CM_BASE+0x50`, i.e. `CM_CCP2CTL`, so that code and its `plld_ctl` field were removed. The stall
+has not recurred on the validated card.
 
-Two changes, one preventive and one curative:
+What stays, as cheap insurance:
 
-- `sdcard/config.txt` sets `hdmi_force_hotplug=1`, so the firmware always believes a display is attached and
-  never parks the display PLL.  `hdmi_blanking` stays unset for the same reason.
+- `sdcard/config.txt` keeps `hdmi_force_hotplug=1`, the setting of the validated card. `hdmi_blanking` stays
+  unset.
 - `CMT32Pi::AudioTask()` times a queue that stays full (`AudioStallTimeoutMillis` = 250 ms, about 47 chunks)
-  and asks the main task to run `CheckAudioStall()`, which un-parks PLLD, cycles `CM_PCMCTL` and clears the
-  transmit FIFO so the blocked chunk completes.  One attempt per episode, at most one log line per 30 s;
-  `audio_stalls` and `audio_recoveries` count every event.  The device is never destroyed: the DMA channel is
-  blocked, not failed, so Circle's state machine is still `StateRunning` and its destructor asserts.
+  and asks the main task to run `CheckAudioStall()`, which cycles `CM_PCMCTL` and clears the transmit FIFO so
+  the blocked chunk completes. One attempt per episode, at most one log line per 30 s; `audio_stalls` and
+  `audio_recoveries` count every event. The device is never destroyed: the DMA channel is blocked, not
+  failed, so Circle's state machine is still `StateRunning` and its destructor asserts. Nothing here runs
+  while the queue drains normally.
 
-The status file carries the raw registers (`pcm_ctl`, `pcm_cs`, `pcm_mode`, `plld_ctl`, `dma_active`,
-`dma_error`) and the DMA callback count (`audio_need_data`), so the next capture says whether the clock, the
-peripheral or the DMA stopped.
+The status file carries the raw registers (`pcm_ctl`, `pcm_cs`, `pcm_mode`, `dma_active`, `dma_error`) and
+the DMA callback count (`audio_need_data`), so a capture says whether the clock, the peripheral or the DMA
+stopped.
 
-**The sample packing was not the cause of that silence.**  A right-justified 24-in-32 word does reach the core
-about 48 dB down — it keeps the first 16 bits of the slot — and that had to be fixed as well, but the
-`i2s_shift8` experiment was measured on a build whose clock had already stopped, so its verdict was worthless.
-**S303 is REVOKED (2026-11-29).** The duplicated-16-bit packing it introduced
-is not what the original image emits, and the original image works on the same
-cable with a stock ao486 core. The emission is therefore byte-identical to
-upstream again: `s32 = round(f * (2^23 - 1))`, a 24-bit word right-justified in
-the 32-bit slot, sent verbatim (same write/HW SoundFormat => memcpy). The
-Minimig bench no longer asserts a private window model; it instantiates the
-stock receiver and requires bit-identical output (A2).
+**The sample word is upstream's, verbatim:** `s32 = f * (2^23 - 1)`, a 24-bit sample right-justified in
+the 32-bit FIFO word. Circle runs 24-bit PCM channels and sends those 24 bits MSB first, so the core's
+16-bit window holds the top 16 bits. Every repacking tried (left shift, duplicated 16-bit halves) was wrong:
+a left shift makes the PCM send the sample's low 16 bits, heard as loud static at every velocity.
 
 ## Network supervision (measured 2026-11-28)
 

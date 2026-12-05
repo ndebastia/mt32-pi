@@ -41,12 +41,11 @@ matters here because SysEx arrives from MIDI inputs and is parsed on the main ta
 - Kernel stacks are 192 KiB, leaving margin around Munt's render frame.
 - The built version string carries `-wfe` or `-nowfe`, and the boot LCD shows `WFE:on/off PLLD:<MHz>`; the FTP greeting shows the same tag. This makes an A/B kernel swap verifiable without a serial console.
 - The MiSTer 3A+ profile enables the 1.2 GHz eco clock (`arm_freq=1200`). Validate it with `audio_dropped=0` in `mt32pi-status.txt` under a dense FluidSynth passage.
-- `hdmi_blanking=2` is no longer set in the MiSTer profile; it can disturb the PLLD clock used by I2S.
+- `hdmi_blanking=2` is no longer set in the MiSTer profile, matching the validated card.
 - The MiSTer link now announces the Pi's state once a second while no valid status has been read, so a
 link that comes up read-first can still latch "mt32-pi present" on the core side.
 - `mister = on` now only WARNS about I2S blockers (audio not on I2S, `i2c_baud_rate` above the measured
-100 kHz, or a display whose page writes the core cannot reassemble). The layout itself is not rewritten:
-the packing lives in the code (S303).
+100 kHz, or a display whose page writes the core cannot reassemble). The sample word stays upstream's.
 - The first MiSTer poll after connection records the state just reported to the core, so the next poll handles
 a real OSD request instead of spending a cycle re-synchronising.
 
@@ -56,39 +55,24 @@ a real OSD request instead of spending a cycle re-synchronising.
   `audio_queue_percent` sat at 100 and the FPGA saw no bit clock on any User Port pin, while
   `audio_active` still reported the device as running. The audio core now times a queue that stays full
   (250 ms, about 47 chunks), asks the main task to re-arm the PCM clock, and counts the event:
-  `audio_stalls` / `audio_recoveries` in `mt32pi-status.txt`. The root cause is the VideoCore firmware
-  parking PLLD (the clock source Circle selects for I2S) once it decides no HDMI display is attached:
-  `CM_PCMCTL` still selects it, BCLK stops, the PCM FIFO never drains and Circle's DMA blocks on it with
-  no error. `sdcard/config.txt` now sets `hdmi_force_hotplug=1` so the PLL is never parked, and the
-  recovery path un-parks PLLD and cycles the clock generator if it happens anyway.
-- **The I2S slot carries the sample in its top bits again.** I2S is left-justified by definition, so a
-  24-bit sample belongs in the top of a 32-bit slot; the right-justified 24-in-32 word the reverted code
-  produced sent eight leading zero bits, which reached the MiSTer core (it keeps the first 16 bits of a
-  slot) about 48 dB down. The conversion is now `f * (2^23 - 1) * 256` with a clamp, applied to I2S
-  only, and gated by `test_system_mister`. *(Superseded 2026-11-28 by the S303 duplicated packing below.)*
-- *(REVOKED 2026-11-29)* **S303 carried the 16-bit sample in BOTH halves of the slot.** It diverged
-  from upstream, and the original v0.18.0 image works with stock MiSTer cores (ao486 included) on the
-  same cable while the duplicated word did not. The emission is byte-identical to upstream again:
-  `s32 = round(f * (2^23 - 1))`, right-justified in the slot, sent verbatim. The corresponding
-  S306 receiver change (publish on the WS change edge) is revoked too: the capture mechanics are the
-  stock ones (S308); only the Word-Select election and the S307 safeties remain fork-specific.
+  `audio_stalls` / `audio_recoveries` in `mt32pi-status.txt`. The recovery cycles the PCM clock
+  generator and clears the transmit FIFO. `sdcard/config.txt` sets `hdmi_force_hotplug=1`, as on the
+  validated card; the suspected PLLD park behind the stall was never demonstrated.
 - The OLED mirror no longer delays the first frame after boot: a tick of 0 could not be told apart from
   "never sent", so the rate limiter suppressed the initial paint of the core's on-screen display.
-- The retired `[audio] i2s_shift8` option is gone from the configuration and from both shipped cards; it
-  was a no-op after the sample packing moved back into the code.
 - `test_mister_control` and the bus model follow the core's three-bit ROM-set field (S270: values 0-4 are
-  valid, 0xFF is not), and `test_system_soundfont` compares against one 24-bit LSB instead of exactly
-  zero, which FluidSynth's idle output never was once the samples are left-justified.
+  valid, 0xFF is not).
 - `mt32pi-status.txt` gained `audio_need_data`, `audio_stalls`, `audio_recoveries` and the raw
-  `pcm_ctl`, `pcm_cs`, `pcm_mode`, `plld_ctl`, `dma_active` and `dma_error` registers, so a silent link
+  `pcm_ctl`, `pcm_cs`, `pcm_mode`, `dma_active` and `dma_error` registers, so a silent link
   can be attributed to the clock, the peripheral or the DMA without a logic analyser.
 
-- The full-frame MiSTer display mirror is now RATE-LIMITED. One 128x64 frame is 1025 bytes, which is about
-92 ms of blocking I2C at the 100 kHz this link needs, while the UI redraws every 32 ms: an ANIMATED screen (the
-channel level bars) therefore kept the bus busy almost permanently and starved the 0x45 control link that
-shares it (`mister_read_errors` climbing), to the point of destabilising the Pi. Full frames are now sent at
-most every 200 ms (~46% of the bus at worst); a static screen still costs nothing, and a deferred frame is
-never truncated because every frame is self-contained.
+- The full-frame MiSTer display mirror is now RATE-LIMITED and faster. One 128x64 frame is 1025 bytes, about
+92 ms of blocking I2C at the 100 kHz the `0x45` control link needs, while the UI redraws every 32 ms: an
+ANIMATED screen (the channel level bars) kept the bus busy almost permanently and starved the control link
+(`mister_read_errors` climbing). Frames are pure writes, which the core captures exactly at 400 kHz, so they
+are now sent at 400 kHz (~23 ms) at most every 50 ms (~20 fps on the real OLED and on the on-screen mirror),
+while the control link stays at `i2c_baud_rate`. A refused fast frame falls back to the link rate and 200 ms
+for good. A static screen still costs nothing, and a deferred frame is never truncated.
 - A system message containing `%` was passed to `snprintf()` as the format string, so a SoundFont or ROM name
 such as `100%d Piano` printed garbage and could read stray varargs. It is printed as data (`%s`) now.
 - The OLED no longer corrupts the MiSTer's display mirror: the core snoops every byte written to the display
@@ -96,13 +80,12 @@ address and rebuilds a 128x64 image from ONE full-frame burst, so the page-addre
 at the wrong offsets in the core's buffer and re-strobed that overlay on top of the running core. The frame-level
 diff is kept (a static screen still costs no traffic), but the whole frame is sent while `mister = on`.
 - The MiSTer 3A+ profile now matches the measured link: `i2c_baud_rate = 100000` (400 kHz acknowledges but
-corrupts reads) and `i2s_shift8 = on` (the FPGA keeps only the first 16 bits of each I2S slot). A card built
-from the previous profile kept the generic 400 kHz clock and the right-justified layout, so the status read was
-unreliable and the audio arrived roughly 48 dB down.
+corrupts reads). A card built from the previous profile kept the generic 400 kHz clock, so the status read was
+unreliable.
 - A MiSTer config write that failed once was treated as a dead link and silenced all notes, even when the read
 direction still worked. Writes are retried on the next poll and only three consecutive failures drop the link.
-- A MiSTer status carrying ROM set 3 (the RTL's unused fourth two-bit combination, shown as `Unknown` in the
-OSD) was accepted, so a corrupted read could request a ROM set that does not exist. Only 0-2 are accepted now.
+- A MiSTer status carrying a ROM set the core cannot request was accepted, so a corrupted read could select a
+ROM set that does not exist. Only 0-4 (the core's three-bit field, S270) are accepted now.
 - The boot I2C inventory read the display address even with `mister = on`, which put the real OLED and the FPGA
 on SDA together. It now probes every address with an address-only write, which has no data phase.
 - The MiSTer poll read the SoundFont index on the UI core while core 0 switched SoundFonts. The index is now a

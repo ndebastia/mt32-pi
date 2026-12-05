@@ -37,26 +37,20 @@ approximate, the real wire is the authority):
 | --- | --- | --- |
 | Slot width | 32 bit clocks per channel | `CI2SSoundBaseDevice` CHANLEN = 32; the stock receiver counts 16 bits then freezes |
 | Frame delay | Philips 1-bit delay (CH1POS = 1) | the stock receiver publishes one clock late; the delay bit is what makes that publication land on the sample |
-| Sample word | upstream emission, byte for byte: `s32 = round(f * (2^23 - 1))`, a 24-bit sample right-justified in the 32-bit slot, sent verbatim (same write/HW format => memcpy) | this is the word the original v0.18.0 image emitted on this very cable with a stock ao486 core; S303's duplicated-16-bit packing and S306's publish-on-change receiver were REVOKED 2026-11-29 because they diverged from the proven configuration |
-| Word Select | `WS = 0` selects the left channel; the transition happens in the bit before the new word | verified end to end by the bench (S271/S299/S306) |
-| Bit clock | ~3.072 MHz (48 kHz × 64), derived from PLLD | the VideoCore firmware parks PLLD without HDMI; `hdmi_force_hotplug=1` keeps it alive and the 250 ms stall watchdog recovers it |
-| Data pins | BCLK = GPIO18, WS = GPIO19, DATA = GPIO21 (PCM ALT) | `gpio_sel1` in `mt32pi-status.txt` publishes the mux as proof |
-| I²C | 100 kHz, address `0x45` | 400 kHz acknowledges but returns corrupted reads |
-| OLED mirror | whole 1025-byte frames, at most one per 200 ms, never a read of `0x3C` while `mister = on` | page-sized writes re-strobe the overlay; a read would race the FPGA driving SDA |
+| Sample word | upstream emission, byte for byte: `s32 = f * (2^23 - 1)`, a 24-bit sample right-justified in the 32-bit FIFO word, sent verbatim (same write/HW format => memcpy) | Circle runs 24-bit PCM channels (`TXC_A` CHxWEX=1, CHxWID=0) and sends the 24 LOW bits of each FIFO word, so the wire carries the sample MSB first and the core keeps its top 16 bits. Any repacking breaks this: a `<< 8` makes the PCM send the sample's low 16 bits, which every core plays as loud static at every velocity (measured 2026-12-04) |
+| Word Select | `WS = 0` selects the left channel; the transition happens in the bit before the new word | verified end to end by the bench |
+| Bit clock | ~3.072 MHz (48 kHz × 64), derived from PLLD | a queue that stays full 250 ms is treated as a stopped clock: the watchdog cycles `CM_PCMCTL` (`audio_stalls`, `audio_recoveries`) |
+| Data pins | BCLK = GPIO18, WS = GPIO19, DATA = GPIO21 (PCM ALT0) | Circle's I2S device sets the mux |
+| I²C | 100 kHz, address `0x45` | 400 kHz acknowledges but returns corrupted reads (the core drives SDA late after SCL falls) |
+| OLED mirror | whole 1025-byte frames written at 400 kHz (~23 ms), at most one per 50 ms, never a read of `0x3C` while `mister = on`; a refused fast frame falls back to the link rate and 200 ms for good | a frame is a pure write, which the core captures exactly at 400 kHz (RTL bench `missfloppy_mt32_userport_tb`, phase 11, Pi BSC timing); the slave needs ≥ 120 ns of SDA hold after SCL falls at ANY speed, so 400 kHz writes carry the same margin as the proven 100 kHz link. Page-sized writes re-strobe the overlay; a read would race the FPGA driving SDA |
 
 Consequence for cable variants: the stock receiver only models two wirings
 (clock on `[4]` → WS `[2]` / DATA `[5]`; clock on `[6]` → WS `[5]` / DATA
-`[2]`). A cable that carries the clock on `[6]` with WS/DATA swapped (the
-variant measured on the bench, S304) cannot be decoded by stock cores at all
-— measured 2026-11-29 under ao486 stock (the Pi renders, `audio_peak_permille`
-moves, nothing audible) and proven executably by the side-by-side bench (A2):
-the upstream receiver does not reproduce the samples, while the Minimig
-fork's auto-detecting receiver does. Two sanctioned outcomes: re-wire the
-adapter to a standard mapping (every stock core works), or keep the variant
-and run cores built with the fork's receiver — the two standard mappings stay
-bit-identical to stock, which the A2 gate enforces on every run. The Menu
-core ships the stock upstream `sys/mt32pi.sv` **by design**; it is a vendored
-upstream submodule and is not forked for the variant cable.
+`[2]`). Any other harness must be re-wired to one of them: since S327
+(2026-12-04) the Minimig fork runs the upstream receiver too (plus S307, zero
+output when the bit clock stops), so every core, stock or fork, decodes the
+same two wirings bit-identically. The RTL bench `missfloppy_mt32_audio_tb`
+enforces that against a verbatim copy of the upstream receiver.
 
 ## pim-32 side
 
@@ -142,15 +136,12 @@ These details are what `tests/host/support/misterbus.*` simulates:
   128x64 mirror; page-sized writes overwrite the start of the mirror and
   re-strobe the overlay.
 - **I2S:** `i2s_proc` counts bit clocks within a word-select half and stops after
-  16 (`~i2s_cnt[4]`). The Pi keeps the upstream 24-bit signed sample
-  right-justified in its 32-bit slot and transmits it verbatim. Consequently,
-  this receiver's first 16 bits contain the sign extension and the top 8 sample
-  bits, not a duplicated 16-bit sample; that amplitude consequence is measured
-  separately from wire compatibility. The Minimig fork adds a Word-Select
-  election with an 8192-cycle documented-candidate priority (S309), then
-  silences its output until lock and after ~2.7 ms without a bit clock (S307).
-  On the two standard wirings it stays bit-identical to the stock receiver,
-  which the A2 bench gate enforces.
+  16 (`~i2s_cnt[4]`). The PCM sends the 24-bit sample MSB first one bit clock
+  after the WS edge, so these 16 bits are the top 16 bits of the sample. The
+  Minimig fork runs this receiver unchanged plus one safety (S307: output
+  forced to zero after ~2.7 ms without a bit clock, instead of holding the
+  last sample as a DC offset); on both standard wirings it is bit-identical to
+  the stock receiver, which `missfloppy_mt32_audio_tb` enforces.
 
 ## Backward-compatible extension proposal
 
@@ -193,6 +184,39 @@ link half-works:
 | 4 | RX+ | I2S bit clock |
 | 5 | RX− | I2S data |
 | 6 | TX+ | unused |
+
+### QMTech Cyclone V SoC KFB: the J12 header (S326, 2026-12-04)
+
+The QMTech board keeps the DE10-Nano balls, so the stock `sys.tcl` applies, but
+its Arduino nets leave on the 2x20 header J12 in a different order. A harness
+moved from the DE10-Nano Arduino header must land as follows (QMTech schematic
+page 5; `USER_IO` → ball from `sys/sys.tcl`):
+
+| `USER_IO` | Arduino net | Ball | J12 pin |
+| --- | --- | --- | --- |
+| 0 | IO15 | AG11 | 13 |
+| 1 | IO14 | AH9 | 3 |
+| 2 | IO13 | AH12 | 1 |
+| 3 | IO12 | AH11 | 2 |
+| 4 | IO11 | AG16 | 21 |
+| 5 | IO10 | AF15 | 20 |
+| 6 | IO8 | AF17 | 23 |
+| — | IO9 (`SD_SPI_CS`) | AE15 | 22 |
+| — | IO1 (`SDRAM_DQMH`) | AF13 | 18 |
+| — | GND | — | 12 or 30 |
+
+Each net label in the schematic sits ABOVE its trace: read it one row
+down, or the right column shifts by one pin (an S326 misreading moved IO10
+to J12-18 = `SDRAM_DQMH` for one session; reverted). The harness table above
+is the one the operator wired first, and it is correct.
+
+Field outcome (2026-12-04, S327): this wiring works. WS was missing on
+`USER_IN[5]` only because the USB3 cable sat in the wrong port; on the right
+port the core locks on the standard orientation (clock on `[6]`, WS on `[5]`,
+DATA on `[2]`) and the stock ao486 core plays too. The remaining static came
+from a left-shifted sample word in the Pi firmware (see *Sample word*), not from the wiring or the
+core. The Minimig fork therefore runs the upstream receiver again; its pin
+election, probes and capture window (S278–S326) are removed.
 
 Consequences:
 
