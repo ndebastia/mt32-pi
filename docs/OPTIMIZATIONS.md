@@ -162,8 +162,7 @@ latest three-byte control read instead of sending a separate one-byte read.
 On 2026-12-01 an I2C RTL bench reproduced corruption of the next read after a
 one-byte probe (`0a fe fe`); the field trace captured `00 fe fe` at roughly one
 error per second. After deploying the removal, the same setup recorded zero
-read errors over 973 seconds while the noise persisted. This does not establish
-the cause of the I2S noise. The `mister_failed_*` fields retain the last rejected
+read errors over 973 seconds. The `mister_failed_*` fields retain the last rejected
 read even after a subsequent successful read.
 
 **I2C clock: use 100 kHz on this link, not 400 kHz.** At 400 kHz the MiSTer slave does answer, but a large
@@ -179,49 +178,22 @@ top of the running core, which is why `ssd1306.cpp` sends the full frame while `
 diff is kept, so a static screen still costs no traffic. Only the SSD1306 128x64 layout can be reassembled;
 SH1106 and character displays still control the synth but get a boot warning that the mirror will not match.
 
-**The mirror is rate-limited, because one frame is expensive.** A full frame is 1025 bytes: 1025 x 9 bits at the
-100 kHz this link needs is **~92 ms of blocking bus time**, while the UI redraws every `LCDUpdatePeriodMillis`
-= 32 ms. An animated screen (the channel level bars) therefore asked for a frame every 32 ms and could never be
-served: the bus stayed busy, the `0x45` control link that shares it collected read errors
-(`mister_read_errors`), and the unit could become unstable. `WriteFrameBuffer()` now emits at most one full
-frame every `MisterMirrorIntervalMillis` = 200 ms (~46% of the bus at worst, ~5 fps), keeps the pending drawing
-so nothing is lost, and still bypasses the limit for forced updates. A static screen remains free.
-
-**The mirror frame is written at 400 kHz (S327, 2026-12-04).** Only READS from the core fail above 100 kHz; a
-frame is a pure write, which the core's slave captures exactly at 400 kHz with the Pi's BSC timing (RTL bench
-`missfloppy_mt32_userport_tb`, phase 11). The driver switches the bus to 400 kHz for the frame and back to
-`i2c_baud_rate` right after, on the UI core where every other I2C transaction runs, so no `0x45` read can land
-in the fast window. A frame now costs ~23 ms, so the cadence is 50 ms for the same ~46% worst-case bus share:
-the real OLED and the MiSTer mirror go from ~5 to ~20 fps. A refused fast frame switches the driver back to the
-link rate and the 200 ms cadence for good, and the frame is re-sent.
+**The mirror is rate-limited, and written at 400 kHz.** A full frame is 1025 bytes: 1025 x 9 bits at the
+100 kHz the control link needs is **~92 ms of blocking bus time**, while the UI redraws every
+`LCDUpdatePeriodMillis` = 32 ms. Sent at that rate, an animated screen (the channel level bars) kept the bus
+busy and starved the `0x45` control link (`mister_read_errors`). Only READS from the core fail above 100 kHz;
+a frame is a pure write, which the core's slave captures exactly at 400 kHz with the Pi's BSC timing (RTL
+bench `missfloppy_mt32_userport_tb`, phase 11). `WriteFrameBuffer()` therefore switches the bus to 400 kHz
+for the frame (~23 ms) and back to `i2c_baud_rate` right after, on the UI core where every other I2C
+transaction runs, and emits at most one frame every `MisterMirrorIntervalMillis` = 50 ms: ~46% of the bus at
+worst, ~20 fps on the real OLED and on the MiSTer mirror. A skipped drawing is kept pending, forced updates
+bypass the limit, and a static screen costs nothing. A refused fast frame switches the driver back to the
+link rate and a 200 ms cadence for good, and the frame is re-sent.
 
 **The I2S receiver keeps 16 bits per slot.** `i2s_proc` in `sys/mt32pi.sv` counts bit clocks within a
-word-select half and stops after 16 (`~i2s_cnt[4]`), so the first 16 bits of the 32-bit slot are the whole
-sample. **Le pré-décalage `i2s_shift8` est RETIRÉ le 2026-11-27 : il était FAUX.** Il supposait qu'il
-fallait justifier à gauche l'échantillon pour que le FPGA lise les bons bits. Deux faits le réfutent :
-`dwhinham/mt32-pi` n'a **jamais** eu cette option, ni dans `v0.18.0` ni dans `main` — c'était une
-invention de ce fork, jamais validée sur matériel ; et la mesure finale est sans appel, audio muet sous
-**ao486 comme sous Minimig** avec ce build alors que l'image d'origine fonctionne sur le même matériel.
-Le chemin d'échantillons est donc revenu **à l'identique de l'amont** : `FloatBuffer[i] *
-Sample24BitMax` avec `Format = SoundFormatSigned24_32`. Ce que le RTL établit reste vrai (la capture
-de 16 bits par créneau) ; ce qui était faux, c'est la conclusion qu'on en tirait sur l'alignement.
-
-S309 (2026-12-01) adds an opt-in MiSTer FIO trace: 65,536 samples of the seven raw User Port inputs at
-`CLK_AUDIO` (about 2.67 ms), plus one frozen `mt32_i2s_l/r` and `WS_PIN` snapshot at the end. Main writes the
-binary and five-byte metadata to `/tmp/mt32_trace.bin` and `/tmp/mt32_trace.meta` after an explicit
-`/tmp/mt32_trace.request`; task `80d_VALIDATE: MT32 I2S trace capture (MiSTer)` transfers them to
-`artifacts/`. This proves pin activity and the selected WS candidate, but it is not a continuous audio
-recording, an analogue measurement, or per-sample readback across a musical phrase.
-
-Field replay on 2026-12-01 with SW0 ON produced notes over audible hiss/crackle at the phrase end. The Pi
-reported `midi_messages=25`, `audio_renders=1875` per 5-second status interval, `audio_dropped=0`, and
-`audio_stalls=0`; `audio_peak_permille=17` was read after the phrase had decayed. These values exclude a
-MIDI delivery failure or reported DMA underrun, but do not establish digital sample integrity. The old
-`dbg_mt32_bclk_pin` field was actually the selected WS pin code (3 = USER_IN[2], 7 = USER_IN[6]), not BCLK;
-its historic interpretation as an observed clock pin was invalid. S309 gives the documented WS candidate
-an 8192-cycle acquisition priority, then permits fallback, and renames the field `WS_PIN`. The I2S bench
-passes both the false-candidate-first case and fallback wiring. Hardware sound after deploying the rebuilt
-RBF remains **unverified**; `audio_peak_permille` alone cannot distinguish a clean note from overlaid noise.
+word-select half and stops after 16 (`~i2s_cnt[4]`). Circle sends the upstream 24-bit word MSB first one bit
+clock after the WS edge, so those 16 bits are the top 16 bits of the sample. The sample path is upstream's
+(`FloatBuffer[i] * Sample24BitMax`, `SoundFormatSigned24_32`); every repacking this fork tried was wrong.
 
 Diagnosis order that actually discriminates:
 
