@@ -452,9 +452,10 @@ def fetch_checksum_manifest(release_info):
 
 
 def download_and_extract_release(release_info, destination_path):
-    asset = find_release_asset(
-        release_info, lambda name: name.lower().endswith(".zip")
-    ) or release_info["assets"][0]
+    asset = (
+        find_release_asset(release_info, lambda name: name.lower().endswith(".zip"))
+        or release_info["assets"][0]
+    )
     url = asset["browser_download_url"]
     file_name = asset["name"]
     path = Path(destination_path) / file_name
