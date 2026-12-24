@@ -495,7 +495,12 @@ bool CMT32Pi::Initialize(bool bSerialMIDIAvailable)
 	// Show which sleep mode this kernel was built with, plus the clock the I2S
 	// peripheral derives its bit clock from. Both are otherwise invisible on a
 	// board that is only reachable over the network.
+#if RASPPI >= 5
+	// The RP1 clocks I2S from its own audio PLL; there is no PLLD to report.
+	const unsigned nPLLDRate = 0;
+#else
 	const unsigned nPLLDRate = CMachineInfo::Get()->GetGPIOClockSourceRate(GPIOClockSourcePLLD);
+#endif
 #ifdef WFE_SLEEP
 	LCDLog(TLCDLogType::Notice, "WFE:on PLLD:%uM", nPLLDRate / 1000000);
 #else

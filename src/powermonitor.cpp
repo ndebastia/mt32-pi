@@ -151,9 +151,17 @@ bool CPowerMonitor::WriteRegister(u8 nRegister, u16 nValue)
 bool CPowerMonitor::ReadRegister(u8 nRegister, u16* pValue)
 {
 	u8 Buffer[2];
+#if RASPPI >= 5
+	// The RP1 driver has no repeated start; the INA219 keeps its register
+	// pointer across a stop, so a write followed by a read is equivalent.
+	if (m_pI2CMaster->Write(m_Address, &nRegister, 1) != 1 ||
+	    m_pI2CMaster->Read(m_Address, Buffer, sizeof(Buffer)) != static_cast<int>(sizeof(Buffer)))
+		return false;
+#else
 	if (m_pI2CMaster->WriteReadRepeatedStart(m_Address, &nRegister, 1, Buffer, sizeof(Buffer)) !=
 	    static_cast<int>(sizeof(Buffer)))
 		return false;
+#endif
 
 	*pValue = (static_cast<u16>(Buffer[0]) << 8) | Buffer[1];
 	return true;
