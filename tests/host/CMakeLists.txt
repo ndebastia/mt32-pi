@@ -265,10 +265,12 @@ set(TEST_ENV
 	"ASAN_OPTIONS=detect_leaks=0 abort_on_error=0"
 	"UBSAN_OPTIONS=print_stacktrace=1 halt_on_error=1")
 
-# pim32_test(NAME [EXPECT pass|race|bug] [MATCH regex] [LABELS ...])
+# pim32_test(NAME [EXPECT pass|race|may-race|bug] [MATCH regex] [LABELS ...])
 #   pass  the test must pass
 #   race  ThreadSanitizer must report a data race whose report matches MATCH
 #         (only in the thread build; it must pass in the others)
+#   may-race  as race, but a clean run is fine too: for a test about something
+#         else that runs into a known race another test already pins
 #   bug   a known bug (punchlist O1-O4): the test must fail, in every build
 function(pim32_test NAME)
 	cmake_parse_arguments(T "" "EXPECT;MATCH" "LABELS" ${ARGN})
@@ -278,7 +280,7 @@ function(pim32_test NAME)
 	add_executable(${NAME} tests/${NAME}.cpp)
 	target_link_libraries(${NAME} PRIVATE testsupport)
 	set(MODE ${T_EXPECT})
-	if(MODE STREQUAL "race" AND NOT "thread" IN_LIST PIM32_SANITIZE)
+	if(MODE MATCHES "race$" AND NOT "thread" IN_LIST PIM32_SANITIZE)
 		set(MODE pass)
 	endif()
 	add_test(NAME ${NAME}
@@ -325,8 +327,8 @@ pim32_test(test_system_soundfont)
 pim32_test(test_audio_stall EXPECT race MATCH "CMT32Pi::AudioTask")
 pim32_test(test_mister_control)
 pim32_test(test_mister_mirror)
-# Same UI task vs midi-monitor/system-message race as test_system_lcd_race (C6/C7)
-pim32_test(test_system_mister EXPECT race MATCH "CMIDIMonitor|CUserInterface")
+# May run into the UI task race that test_system_lcd_race pins (C6/C7)
+pim32_test(test_system_mister EXPECT may-race MATCH "CMIDIMonitor|CUserInterface")
 pim32_test(test_system_lcd_race EXPECT race MATCH "CMIDIMonitor|CUserInterface")	# C6, C7
 
 # Need MT-32 ROMs ($PIM32_MT32_ROMS); they skip themselves without them

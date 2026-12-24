@@ -23,6 +23,7 @@
 # Runs one test executable and checks its outcome against MODE:
 #   pass  exit code 0
 #   race  ThreadSanitizer reported a data race (exit code 66) matching MATCH
+#   may-race  exit code 0, or a data race matching MATCH
 #   bug   a known bug: any failure (the test checks correct behaviour)
 # Exit code 77 means the test skipped itself (e.g. no MT-32 ROMs); CTest sees
 # "PIM32_TEST_SKIPPED" through the test's SKIP_REGULAR_EXPRESSION.
@@ -61,7 +62,10 @@ if(MODE STREQUAL "pass")
 	if(NOT RESULT EQUAL 0)
 		message(FATAL_ERROR "FAILED (exit ${RESULT})")
 	endif()
-elseif(MODE STREQUAL "race")
+elseif(MODE MATCHES "race$")
+	if(RESULT EQUAL 0 AND MODE STREQUAL "may-race")
+		return()
+	endif()
 	if(RESULT EQUAL 0)
 		message(FATAL_ERROR "Expected ThreadSanitizer to report this known race, but the test passed "
 			"${RaceAttempts} times. If the fix has landed, flip the expectation in tests/host/CMakeLists.txt.")

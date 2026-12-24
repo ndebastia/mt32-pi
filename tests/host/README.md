@@ -101,6 +101,9 @@ Each test is registered in `CMakeLists.txt` with `pim32_test()` and one of:
   the threads interleave, so a clean run is repeated, up to 5 runs in all. If
   none of them reports the race, the test fails and asks you to flip it to
   `pass`.
+- `may-race`: a test about something else that can run into a known race that a
+  `race` test already pins. A clean run and a report of that race both pass; any
+  other race fails.
 - `bug`: a known bug from the audit's "Other bugs" list. The test checks the
   correct behaviour, so it must fail until the bug is fixed; if it passes, it
   asks you to flip it to `pass`.
@@ -123,7 +126,7 @@ test fails before the fix and passes after it.
 | `test_system_soundfont` | all of `CMT32Pi`: serial MIDI in, main loop, audio task, audio out | pass |
 | `test_mister_control` | `CMisterControl` against the simulated FPGA: first contact, two-read debounce, mute/reset, floating bus, link loss, write retry, ROM set 3, SoundFont `0xFF` | pass |
 | `test_mister_mirror` | SSD1306 full-frame write while `mister = on`, page-differential writes otherwise, and no read of `0x3c` | pass |
-| `test_system_mister` | whole system with the link on: handshake, whole-frame mirror, the upstream I2S word, reset-hanging-notes and an OSD SoundFont switch | race C6/C7 |
+| `test_system_mister` | whole system with the link on: handshake, whole-frame mirror, the upstream I2S word, reset-hanging-notes and an OSD SoundFont switch | pass (may hit race C6/C7) |
 | `test_system_lcd_race` | all of `CMT32Pi` with an SSD1306: UI task vs MIDI and SysEx display messages | race C6/C7 |
 | `test_mt32_midi_while_rendering` | MT-32 MIDI and SysEx while rendering (needs ROMs) | pass |
 | `test_mt32_isactive_race` | `CMT32Synth::IsActive()` while rendering (needs ROMs) | race C4 |
